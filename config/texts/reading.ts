@@ -36,7 +36,7 @@ export const verbKeys: Record<string, keyof typeof texts.defaults> = {
 
 export const readingFailures: Record<string,string> = {
     no_results:"这次筛选没有匹配条目", end_of_article:"已经到正文末尾", unsupported_source:"这个来源已收起",
-    no_subtitles:"没有可读字幕", end_of_subtitles:"已经到字幕末尾", no_frames:"没有可用分镜",
+    no_subtitles:"这次未取得可读字幕", end_of_subtitles:"已经到字幕末尾", no_frames:"没有可用分镜",
     end_of_frames:"已经到分镜末尾", no_visible_comments:"没有可见评论", needs_login:"需要登录",
     rate_limited:"来源暂时限流", network_error:"连接未成功", unavailable:"内容暂时不可用",
     unverified:"未留下读取结果", part_not_found:"找不到这个分集",

@@ -231,6 +231,7 @@ export function isBiliAccountRead(q: ReadRequest) {
   return q.source === "bili" && (q.action === "history" || q.action === "watch_later");
 }
 const episodeURL = (id: string) => links.defaults.biliSite + "/bangumi/play/" + id;
+const episodeId = /^ep[1-9]\d{0,15}$/;
 const videoId = /^BV[0-9A-Za-z]{10}$/;
 function accountVideo(row: any, history: boolean): Story[] {
   const entry = history ? row?.history : row;
@@ -277,10 +278,144 @@ async function readBiliList(q: ReadRequest, net: Network): Promise<Observation> 
   if (!history && page * size < d.count && rows.length && page < numbers.defaults.mediaPageMax) result.nextPage = page + 1;
   return result;
 }
+
+async function biliEpisode(id: string, net: Network) {
+  const season = await bili("/pgc/view/web/season", { ep_id: id.slice(2) }, net);
+  const episodes = [...(season?.episodes ?? []), ...(season?.section ?? []).flatMap((s: any) => s.episodes ?? [])];
+  const episode = episodes.find(e => "ep" + e.id === id);
+  if (!episode) throw Error("episode_not_found");
+  return { season, episode };
+}
+
+async function biliVideoPart(q: ReadRequest, net: Network) {
+  let bvid = q.id ?? "";
+  const page = q.page ?? 1;
+  const episode = episodeId.test(bvid) ? (await biliEpisode(bvid, net)).episode : undefined;
+  if (episode) bvid = episode.bvid ?? "";
+  if (!videoId.test(bvid)) throw Error("invalid_video");
+  const video = await bili("/x/web-interface/wbi/view", { bvid }, net, true);
+  const part = video.pages?.[page - 1];
+  if (q.action !== "comments" && page > 1 && !part?.cid) throw Error("part_not_found");
+  const cid = (q.action === "subtitles" && page === 1 ? episode?.cid : undefined) ?? part?.cid ?? video.cid;
+  return { bvid, cid: String(cid), aid: video.aid, item: biliItem(video) };
+}
+
+type SubtitleTrack = { lan?: string; subtitle_url?: string };
+type SubtitleCue = { from: number | string; content: string };
+type SubtitleSession =
+  | { status: "ok"; item: Story; cues: unknown[] }
+  | { status: "no_subtitles" | "needs_login"; item: Story };
+
+function isSubtitleCue(cue: any): cue is SubtitleCue {
+  const from = cue?.from;
+  return typeof cue?.content === "string" && cue.content.trim() !== "" &&
+    (typeof from === "number" || typeof from === "string" && from.trim() !== "") && Number.isFinite(Number(from));
+}
+
+async function subtitleBody(track: SubtitleTrack, net: Network): Promise<unknown[]> {
+  const source = track?.subtitle_url;
+  if (typeof source !== "string" || !source.trim() || !URL.canParse(source, links.defaults.biliSite))
+    throw Error("invalid_subtitle_source");
+  const url = new URL(source, links.defaults.biliSite);
+  if (url.protocol !== "https:" || url.username || url.password ||
+      !/(^|\.)(bilibili\.com|hdslb\.com|biliapi\.net)$/.test(url.hostname))
+    throw Error("invalid_subtitle_source");
+  const raw = await read(url, net);
+  let body: unknown;
+  try { body = JSON.parse(raw)?.body; } catch { throw Error("invalid_subtitles"); }
+  if (!Array.isArray(body)) throw Error("invalid_subtitles");
+  if (body.length && !body.some(isSubtitleCue)) throw Error("invalid_subtitles");
+  return body;
+}
+
+async function loadSubtitleSession(q: ReadRequest, net: Network): Promise<SubtitleSession> {
+  const { bvid, cid, item } = await biliVideoPart(q, net);
+  const player = await bili("/x/player/v2", { bvid, cid }, net);
+  const tracks: SubtitleTrack[] = player.subtitle?.subtitles ?? [];
+  if (!Array.isArray(tracks)) throw Error("invalid_subtitles");
+  if (player.need_login_subtitle && !tracks.some(track => typeof track?.subtitle_url === "string" && track.subtitle_url.trim()))
+    return { status: "needs_login", item };
+
+  const chinese = (track: SubtitleTrack) => /^(?:ai-)?zh/.test(track?.lan ?? "");
+  const candidates = [...tracks.filter(chinese), ...tracks.filter(track => !chinese(track))];
+  let firstError: unknown;
+  for (const track of candidates) {
+    try {
+      const cues = await subtitleBody(track, net);
+      if (cues.length) return { status: "ok", item, cues };
+    } catch (error) {
+      if (error instanceof Error && error.message === "rate_limited") throw error;
+      firstError ??= error;
+    }
+  }
+  if (firstError) throw firstError;
+  return { status: "no_subtitles", item };
+}
+
+type SubtitleCacheEntry = { until: number; session: Promise<SubtitleSession> };
+const subtitleCaches = new WeakMap<typeof fetch, Map<string, SubtitleCacheEntry>>();
+
+async function subtitleSession(q: ReadRequest, net: Network) {
+  const request = net.request ?? fetch;
+  let cache = subtitleCaches.get(request);
+  if (!cache) {
+    cache = new Map();
+    subtitleCaches.set(request, cache);
+  }
+  const account = createHash("sha256").update(net.biliCookie ?? "").digest("hex");
+  const key = JSON.stringify([account, q.id, q.page ?? 1]);
+  const now = Date.now(), until = now + numbers.defaults.subtitleCacheMs;
+  const previous = cache.get(key);
+  cache.delete(key);
+  if (previous && previous.until > now) {
+    previous.until = until;
+    cache.set(key, previous);
+    return previous.session;
+  }
+  const entry = { until, session: loadSubtitleSession(q, net) };
+  cache.set(key, entry);
+  if (cache.size > numbers.defaults.subtitleCacheParts) cache.delete(cache.keys().next().value!);
+
+  let readable = false;
+  try {
+    const session = await entry.session;
+    readable = session.status === "ok";
+    return session;
+  } finally {
+    // An empty list or failed download belongs to this attempt. A later visit can try again.
+    if (!readable && cache.get(key) === entry) cache.delete(key);
+  }
+}
+
+async function readSubtitles(q: ReadRequest, net: Network): Promise<Observation> {
+  const session = await subtitleSession(q, net);
+  const { item, status } = session;
+  if (status !== "ok") return { status, level: "metadata", items: [item] };
+  const { cues } = session;
+  const start = Math.max(0, Math.min(numbers.defaults.mediaOffsetMax, Math.floor(q.offset ?? 0)));
+  const { subtitleChars, subtitleLines } = numbers.read(net.overrides);
+  const lines: string[] = [];
+  let length = 0;
+  // Bookmarks use indices in Bilibili's body, even when a cue in that file is blank.
+  let nextOffset = start;
+  for (; nextOffset < cues.length; nextOffset++) {
+    const cue = cues[nextOffset];
+    if (!isSubtitleCue(cue)) continue;
+    if (lines.length >= subtitleLines) break;
+    const line = Math.floor(Number(cue.from)) + "s " + plain(cue.content, 120);
+    const added = line.length + (lines.length ? 1 : 0);
+    if (length + added > subtitleChars) break;
+    length += added;
+    lines.push(line);
+  }
+  if (!lines.length) return { status: "end_of_subtitles", level: "metadata", items: [item] };
+  return { status, level: "subtitles", items: [{ ...item, body: lines.join("\n") }], nextOffset, atEnd: nextOffset >= cues.length };
+}
+
 async function readBili(q: ReadRequest, net: Network): Promise<Observation> {
   if (isBiliAccountRead(q)) return readBiliList(q, net);
+  if (q.action === "subtitles") return readSubtitles(q, net);
   const n=numbers.read(net.overrides);
-  const selectPart = q.action === "subtitles" || q.action === "frames" || q.action === "open";
   const page = String(q.page ?? 1);
   if (q.action === "search" || q.action === "browse") {
     const search = q.action === "search";
@@ -303,26 +438,16 @@ async function readBili(q: ReadRequest, net: Network): Promise<Observation> {
     const items:Story[]=(data.result ?? data.item ?? []).filter((x:any)=>videoId.test(x.bvid)).slice(0,n.biliListCount).map(biliItem);
     return {level:"title",status:items.length?"ok":"no_results",items};
   }
-  let bvid = q.id ?? "";
-  if (/^ep[1-9]\d{0,15}$/.test(bvid)) {
-    const season = await bili("/pgc/view/web/season", { ep_id: bvid.slice(2) }, net);
-    const episodes = [...(season?.episodes ?? []), ...(season?.section ?? []).flatMap((s: any) => s.episodes ?? [])];
-    const episode = episodes.find(e => "ep" + e.id === bvid);
-    if (!episode) throw Error("episode_not_found");
-    if (q.action === "open") return { level: "metadata", status: "ok", items: [{
-      id: bvid, url: episodeURL(bvid), title: plain(episode.share_copy || episode.long_title || season.title, 160), body: plain(season.evaluate),
+  if (q.action === "open" && q.id && episodeId.test(q.id)) {
+    const { season, episode } = await biliEpisode(q.id, net);
+    return { level: "metadata", status: "ok", items: [{
+      id: q.id, url: episodeURL(q.id), title: plain(episode.share_copy || episode.long_title || season.title, 160), body: plain(season.evaluate),
     }] };
-    bvid = episode.bvid ?? "";
   }
-  if (!videoId.test(bvid)) throw Error("invalid_video");
-  const v = await bili("/x/web-interface/wbi/view", { bvid }, net, true);
-  const item = biliItem(v);
-  const part = v.pages?.[Number(page) - 1];
-  if (selectPart && Number(page) > 1 && !part?.cid) throw Error("part_not_found");
-  const cid = String(part?.cid ?? v.cid);
+  const { bvid, cid, aid, item } = await biliVideoPart(q, net);
   if (q.action === "comments") {
     const param: Record<string, string> = {
-      oid: String(v.aid),
+      oid: String(aid),
       type: "1",
       pn: page,
       ps: "16",
@@ -350,43 +475,6 @@ async function readBili(q: ReadRequest, net: Network): Promise<Observation> {
           : "no_visible_comments",
       items: [item],
       comments,
-    };
-  }
-  if (q.action === "subtitles") {
-    const d = await bili("/x/player/v2", { bvid, cid }, net);
-    const tracks = d.subtitle?.subtitles ?? [];
-    const track =
-      tracks.find((x: any) => /^zh|^ai-zh/.test(x.lan)) ?? tracks[0];
-    if (!track)
-      return {
-        level: "metadata",
-        status: d.need_login_subtitle ? "needs_login" : "no_subtitles",
-        items: [item],
-      };
-    const url = new URL(track.subtitle_url, links.defaults.biliSite);
-    if (
-      url.protocol !== "https:" ||
-      !/(^|\.)(bilibili\.com|hdslb\.com|biliapi\.net)$/.test(url.hostname)
-    )
-      throw Error("invalid_subtitle_source");
-    const b = JSON.parse(await read(url, net)).body;
-    if (!Array.isArray(b)) throw Error("invalid_subtitles");
-    const start=Math.max(0,Math.min(numbers.defaults.mediaOffsetMax,Math.floor(q.offset??0)));
-    if(start>=b.length) return {status:"end_of_subtitles",level:"metadata",items:[item]};
-    const lines: string[] = [];
-    let length = 0;
-    for (const cue of b.slice(start,start+n.subtitleLines)) {
-      const line = Math.floor(cue.from) + "s " + plain(cue.content,120);
-      if (length + line.length + (lines.length ? 1 : 0) > n.subtitleChars) break;
-      length += line.length + (lines.length ? 1 : 0);
-      lines.push(line);
-    }
-    const nextOffset = start + lines.length;
-    return {
-      status: "ok",
-      level: "subtitles",
-      items: [{...item,body:lines.join("\n")}],
-      nextOffset, atEnd: nextOffset >= b.length,
     };
   }
   if (q.action === "frames") {

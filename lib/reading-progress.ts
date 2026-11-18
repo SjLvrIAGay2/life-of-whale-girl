@@ -51,7 +51,7 @@ function position(read: Reading) {
 // Displayed excerpts follow the latest visit. Continuations follow the furthest successful
 // position, even after a deliberate reread or after the excerpt has fallen out of the recent stages.
 async function readingPaths(item:Target, requestedPart?:number, retry=false) {
-  const rows=await all<{reading:string; part:number; latest:number; furthest:number; endOffset:number|null}>(`WITH visits AS (
+  const rows=await all<{reading:string; made:number; seq:number; part:number; latest:number; furthest:number; endOffset:number|null}>(`WITH visits AS (
     SELECT rowid AS seq,made,json_extract(detail,'$.detail') AS reading,json_extract(detail,'$.detail.action') AS op,
       coalesce(json_extract(detail,'$.detail.page'),1) AS page,coalesce(json_extract(detail,'$.detail.offset'),0) AS offset,
       coalesce(json_extract(detail,'$.detail.status'),'ok') AS status
@@ -59,7 +59,7 @@ async function readingPaths(item:Target, requestedPart?:number, retry=false) {
   ), selected AS (
     SELECT coalesce(?,(SELECT page FROM visits WHERE op IN ('open','frames','subtitles') ORDER BY made DESC,seq DESC LIMIT 1),1) AS part
   ), ranked AS (
-    SELECT reading,part,status,
+    SELECT reading,made,seq,part,status,
       min(CASE WHEN status IN ('end_of_article','end_of_frames','end_of_subtitles') THEN offset END) OVER(PARTITION BY op) AS endOffset,
       row_number() OVER(PARTITION BY op ORDER BY made DESC,seq DESC) AS latest,
       row_number() OVER(PARTITION BY op ORDER BY (status='ok') DESC,
@@ -67,15 +67,16 @@ async function readingPaths(item:Target, requestedPart?:number, retry=false) {
         coalesce(json_extract(reading,'$.atEnd'),0) DESC,made DESC,seq DESC) AS furthest
     FROM visits,selected WHERE op='comments' OR page=part OR (?='heybox' AND op='open')
   ) SELECT * FROM ranked WHERE latest=1 OR (furthest=1 AND status='ok')`,item.source,item.id,requestedPart??null,item.source);
-  const attempts=new Map<string,Reading>(), progress=new Map<string,Reading>();
+  const attempts=new Map<string,Reading & {made:number;seq:number}>(), progress=new Map<string,Reading>();
   const ends=new Map<string,number>();
   for (const row of rows) {
     const read:Reading=JSON.parse(row.reading);
-    if (row.latest===1) attempts.set(read.action,read);
+    if (row.latest===1) attempts.set(read.action,{...read,made:row.made,seq:row.seq});
     if (row.furthest===1 && (!read.status || read.status==="ok")) progress.set(read.action,read);
     if (row.endOffset!==null) ends.set(read.action,row.endOffset);
   }
   const part=rows[0]?.part??requestedPart??1;
+  const opened=attempts.get("open");
   const paths:ReadRequest[]=[];
   const operations:ReadRequest["action"][]=item.source==="bili" ? ["frames","subtitles","comments"] : ["open","comments"];
   for (const action of operations) {
@@ -95,8 +96,14 @@ async function readingPaths(item:Target, requestedPart?:number, retry=false) {
       path.offset=next;
     }
     // Keep a failed position available for an intentional retry, without offering it again on every turn.
-    if (!retry && last?.status && last.status!=="ok" && (["no_frames","no_subtitles","part_not_found","needs_login"].includes(last.status) ||
-      ((path.page??1)===(last.page??1) && (path.offset??0)===(last.offset??0)))) continue;
+    if (!retry && last?.status && last.status!=="ok") {
+      if (last.status==="no_subtitles") {
+        const reopened = opened && (!opened.status || opened.status === "ok") &&
+          (opened.made > last.made || (opened.made === last.made && opened.seq > last.seq));
+        if (!reopened && Date.now() - last.made < numbers.defaults.subtitleRecheckMs) continue;
+      } else if (["no_frames","part_not_found","needs_login"].includes(last.status) ||
+        ((path.page??1)===(last.page??1) && (path.offset??0)===(last.offset??0))) continue;
+    }
     paths.push(path);
   }
   const hasContent=[...progress.values()].some(read=>["article","subtitles","storyboard_viewed","filtered_comments","discussion"].includes(read.level));
