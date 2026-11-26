@@ -56,7 +56,7 @@ export type State = {
   feeling?: {label:string;cause:string;strength:number;since:number;until:number};
   interests: string[];
   attention: string;
-  question?: { text: string; source?: import("../lib/media").ReadRequest["source"]; id?: string; page?: number };
+  question?: { text: string; source?: import("../lib/media/reading").ReadRequest["source"]; id?: string; page?: number };
   focusWork?: string;
   shareEpoch?:string;
   sharing?: import("./activity").Visibility;

@@ -1,4 +1,4 @@
-import { all } from "../db";
+import { all } from "../db/connection";
 import { experienceLabel, type Experience } from "../content/activity";
 import { dayOf } from "../content/initial";
 

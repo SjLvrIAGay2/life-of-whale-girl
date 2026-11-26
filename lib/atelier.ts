@@ -7,7 +7,7 @@ import { links } from "../config/links.ts";
 import { drawingPrompt } from "../config/prompts/drawing";
 import { env } from "cloudflare:workers";
 import residentReference from "../content/resident-reference.webp?inline";
-import { discardModelCall, recordModelCall } from "../db";
+import { discardModelCall, recordModelCall } from "../db/resident";
 import { assetBytes, drawingReference } from "./community-art";
 import { measured, type Meter } from "./telemetry";
 

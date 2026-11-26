@@ -1,7 +1,8 @@
 import { numbers } from "../config/numbers";
 import type { Overrides } from "../config/options";
-import { one, stmt } from "../db";
-import { readingSources, readMedia, type ReadRequest } from "./media";
+import { one, stmt } from "../db/connection";
+import { readingSources, type ReadRequest } from "./media/reading";
+import { readMedia } from "./media";
 import { gameCatalog, gameKinds, type Game } from "./games";
 import { unreadTitles } from "./reading-progress";
 

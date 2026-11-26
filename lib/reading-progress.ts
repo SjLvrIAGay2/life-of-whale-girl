@@ -1,8 +1,8 @@
 import { numbers } from "../config/numbers.ts";
 import type { Overrides } from "../config/options.ts";
-import { all } from "../db";
+import { all } from "../db/connection";
 import { readingOutcome, type Reading } from "../content/activity";
-import type { ReadRequest } from "./media";
+import type { ReadRequest } from "./media/reading";
 
 // Visits are the source of truth. A bookmark on an account list describes that account's history.
 // Only the resident's own attempts at a particular item contribute to these counts and positions.

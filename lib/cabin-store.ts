@@ -1,5 +1,5 @@
 import { cabinStoreErrors } from "../config/texts/errors.ts";
-import { all, stmt } from "../db";
+import { all, stmt } from "../db/connection";
 import { createHash } from "node:crypto";
 import { furniture, type ObjectKind, type RoomItem, type State } from "../content/initial";
 import { builtins, instantiate, type Definition, type Destination, type Item } from "./cabin-model";

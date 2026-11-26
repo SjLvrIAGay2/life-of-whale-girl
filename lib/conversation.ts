@@ -1,8 +1,9 @@
 import { numbers } from "../config/numbers.ts";
 import type { Overrides } from "../config/options.ts";
-import { currentOverrides } from "../db";
+import { currentOverrides } from "../db/resident";
 import { createHash } from "node:crypto";
-import { all, one, stmt, type ChatLine } from "../db";
+import { all, one, stmt } from "../db/connection";
+import type { ChatLine } from "../db/messages";
 import { channelPreference, contactAllowed, contactPreferences } from "./contact-preferences";
 
 // Linked QQ accounts keep their original private memory scope after the site inbox closes.

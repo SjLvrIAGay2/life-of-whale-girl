@@ -9,13 +9,13 @@ test("缺字幕后重开同一分 P 或等待一段时间可以续读，已读�
   const { outputFiles } = await build({
     stdin: {
       resolveDir: fileURLToPath(new URL("../lib/", import.meta.url)),
-      contents: 'export { personalReading, resumeRead } from "./reading-progress.ts"; export { db } from "../db";',
+      contents: 'export { personalReading, resumeRead } from "./reading-progress.ts"; export { db } from "../db/connection";',
     },
     platform: "node", format: "esm", bundle: true, write: false,
     plugins: [{
       name: "test-database",
       setup(builder) {
-        builder.onResolve({ filter: /^\.\.\/db$/ }, () => ({ path: "db", namespace: "test" }));
+        builder.onResolve({ filter: /^\.\.\/db\/connection$/ }, () => ({ path: "db", namespace: "test" }));
         builder.onLoad({ filter: /^db$/, namespace: "test" }, () => ({ contents: `
           import { DatabaseSync } from "node:sqlite";
           export const db = new DatabaseSync(":memory:");

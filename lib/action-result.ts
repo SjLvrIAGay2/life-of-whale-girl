@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import type { ActionReceipt, State } from "../content/initial";
 import { readingOutcome, sourceNames, type Experience, type Reading } from "../content/activity";
-import { all, one, stmt } from "../db";
-import type { Observation, ReadRequest } from "./media";
+import { all, one, stmt } from "../db/connection";
+import type { Observation, ReadRequest } from "./media/reading";
 
 export type Outcome = Pick<ActionReceipt, "status" | "summary" | "ref"> & { result?: unknown };
 

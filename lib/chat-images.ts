@@ -1,6 +1,7 @@
 import { chatImagesErrors } from "../config/texts/errors.ts";
 import { numbers } from "../config/numbers.ts";
-import { all, stmt, type ChatLine } from "../db";
+import { all, stmt } from "../db/connection";
+import type { ChatLine } from "../db/messages";
 import { downloadQQ, type QQAudio } from "./qq-voice";
 
 export const maxImageBytes=numbers.defaults.chatImageBytes;

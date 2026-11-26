@@ -1,6 +1,8 @@
 import { numbers } from "../config/numbers.ts";
 import { env } from "cloudflare:workers";
-import { all, db, currentOverrides, stmt, type Memory } from "../db";
+import { all, db, stmt } from "../db/connection";
+import { currentOverrides } from "../db/resident";
+import type { Memory } from "../db/memories";
 
 let indexing: Promise<number> | undefined;
 export function indexMemories() {

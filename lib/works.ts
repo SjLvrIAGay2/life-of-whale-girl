@@ -1,6 +1,7 @@
 import { numbers } from "../config/numbers.ts";
 import { routes } from "../config/routes.ts";
-import { all, memory, one, stmt, type Memory } from "../db";
+import { all, one, stmt } from "../db/connection";
+import { memory, type Memory } from "../db/memories";
 import type { State } from "../content/initial";
 
 export type Work = {id:string;scope:string;title:string;kind:string;state:string;made:number;updated:number;next:string};

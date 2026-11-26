@@ -1,6 +1,6 @@
-import { all, one } from "../db";
+import { all, one } from "../db/connection";
 import { experienceLabel, type Experience } from "../content/activity";
-import { shanghaiDate } from "./friend-memory";
+import { shanghaiDate } from "./promise-timing";
 
 export async function reflectionActivities() {
   const rows = await all<{id:string;made:number;visibility:string;detail:string}>(

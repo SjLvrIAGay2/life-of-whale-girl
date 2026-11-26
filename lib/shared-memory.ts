@@ -1,6 +1,8 @@
-import { all, memory,one, stmt, type Memory } from "../db";
+import { all, one, stmt } from "../db/connection";
+import { memory, type Memory } from "../db/memories";
 import { dayOf } from "../content/initial";
-import { numberCN, promiseDue, type SourceLine } from "./friend-memory";
+import { numberCN, promiseDue } from "./promise-timing";
+import type { SourceLine } from "./friend-memory";
 
 const trim=(v:unknown,n:number)=>typeof v==="string"?v.trim().slice(0,n):"";
 export function nextAnniversary(month:number,day:number,now:number,includeToday=false) {

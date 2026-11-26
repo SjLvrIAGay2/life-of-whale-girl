@@ -1,7 +1,8 @@
 import { scenarios } from "../config/prompts/replay";
 export { scenarios };
 import { replayErrors } from "../config/texts/errors.ts";
-import { one, type Setting } from "../db";
+import { one } from "../db/connection";
+import type { Setting } from "../db/settings";
 import { initialSelf } from "../content/initial";
 import { chatInstructions } from "./chat-instructions";
 import { generate, think } from "./model";

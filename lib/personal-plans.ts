@@ -1,5 +1,5 @@
-import { all, one } from "../db";
-import type { Observation, ReadRequest } from "./media";
+import { all, one } from "../db/connection";
+import type { Observation, ReadRequest } from "./media/reading";
 
 export const readingGoals = ["discover","open","article","subtitles","frames","comments","read"] as const;
 export type ReadingGoal = typeof readingGoals[number];

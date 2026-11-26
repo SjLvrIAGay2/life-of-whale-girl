@@ -1,9 +1,10 @@
 import { numbers } from "../config/numbers";
-import { all, type ChatLine } from "../db";
+import { all } from "../db/connection";
+import type { ChatLine } from "../db/messages";
 import type { State } from "../content/initial";
 import { communitySticker } from "./community-art";
 import { deliveredChatLine } from "./conversation";
-import { shanghaiDate } from "./friend-memory";
+import { shanghaiDate } from "./promise-timing";
 
 const speaker = (side: ChatLine["side"]) => side === "in" ? "好友" : "鲸鱼娘";
 const channel = (peer: string) => peer.startsWith("qq-") ? "QQ" : "站内私信";

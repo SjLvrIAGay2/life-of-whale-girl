@@ -2,10 +2,11 @@ import { mediaBridgeErrors } from "../config/texts/errors.ts";
 import type { Overrides } from "../config/options.ts";
 import { numbers } from "../config/numbers.ts";
 import { readingOverrides } from "../config/reading";
-import { all, one, stmt } from "../db";
+import { all, one, stmt } from "../db/connection";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { isBiliAccountRead, readMedia, type Observation, type ReadRequest } from "./media";
+import { isBiliAccountRead, type Observation, type ReadRequest } from "./media/reading";
+import { readMedia } from "./media";
 
 const request = z.object({
   source: z.literal("bili"),
