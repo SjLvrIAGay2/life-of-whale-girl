@@ -1,9 +1,10 @@
 import { texts } from "../config/texts.ts";
-import { all, one, stmt, type Memory } from "../db";
+import { all, one, stmt } from "../db/connection";
+import type { Memory } from "../db/memories";
 import type { State } from "../content/initial";
 import { experienceLabel, videoPart, type Experience, type PublicActivity, type Reading, type Visibility } from "../content/activity";
 import { gameCatalog, legalMoves, playGame, type Game, type GameCommand } from "./games";
-import { isBiliAccountRead, type Observation, type ReadRequest } from "./media";
+import { isBiliAccountRead, type Observation, type ReadRequest } from "./media/reading";
 import { reflectionActivities } from "./reflection";
 type Row = { id: string; made: number; until: number; visibility: Visibility; detail: string };
 type Turn = { state: State; now: number; writes: D1PreparedStatement[] };

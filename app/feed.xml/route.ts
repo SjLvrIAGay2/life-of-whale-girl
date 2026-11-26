@@ -1,4 +1,4 @@
-import { publicPage } from "../../db";
+import { publicPage } from "../../lib/public-page";
 import { rss } from "../../runtime/public-archive.mjs";
 export const dynamic="force-dynamic";
 export async function GET(req:Request) {

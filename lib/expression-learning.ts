@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { numbers } from "../config/numbers";
-import { all, stmt } from "../db";
+import { all, stmt } from "../db/connection";
 import { mentionsAvoided } from "./memory-control";
 import { semanticHits } from "./semantic-memory";
 

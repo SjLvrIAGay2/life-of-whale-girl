@@ -1,4 +1,4 @@
-import type { Command, Input } from "../../lib/cabin";
+import type { Command, Input } from "../../lib/cabin-commands";
 
 export const guides = {
   catalog: { example: { op: "catalog", query: "糖" }, tip: "用 query 找名字，type 选一种物品，parent 只看指定容器里的物品。结果在 items，挑中后复制它的 id。翻下一页把 nextOffset 填入 offset。" },

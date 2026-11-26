@@ -1,7 +1,7 @@
 import { links } from "../config/links.ts";
 import { texts } from "../config/texts";
 import type { Metadata } from "next";
-import { house } from "../db";
+import { house } from "../db/resident";
 import "./site.css";
 export const dynamic = "force-dynamic";
 export async function generateMetadata(): Promise<Metadata> {

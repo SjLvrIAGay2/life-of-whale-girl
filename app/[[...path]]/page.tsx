@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { publicPage } from "../../db";
+import { publicPage } from "../../lib/public-page";
 import { Home } from "../home";
 export const dynamic = "force-dynamic";
 export default async function Page({

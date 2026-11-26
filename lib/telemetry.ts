@@ -1,4 +1,4 @@
-import { all, one, stmt } from "../db";
+import { all, one, stmt } from "../db/connection";
 import { dayOf } from "../content/initial";
 import { failureReason } from "./diagnostics";
 import type { State } from "../content/initial";

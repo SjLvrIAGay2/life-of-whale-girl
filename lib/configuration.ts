@@ -1,7 +1,8 @@
 import { configurationErrors } from "../config/texts/errors.ts";
 import { z } from "zod";
 import type { State } from "../content/initial";
-import { currentSetting, one, saveVersion, type Setting } from "../db";
+import { currentSetting, saveVersion, type Setting } from "../db/settings";
+import { one } from "../db/connection";
 import { catalog, describe } from "../config/registry";
 import { validValue } from "../config/options";
 

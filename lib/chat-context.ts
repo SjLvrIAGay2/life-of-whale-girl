@@ -1,5 +1,6 @@
 import { numbers } from "../config/numbers";
-import { all, type ChatLine } from "../db";
+import { all } from "../db/connection";
+import type { ChatLine } from "../db/messages";
 import type { State } from "../content/initial";
 import { communitySticker } from "./community-art";
 import { deliveredChatLine } from "./conversation";

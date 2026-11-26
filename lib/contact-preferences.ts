@@ -1,7 +1,7 @@
 import { numbers } from "../config/numbers.ts";
 import { contactPreferencesErrors } from "../config/texts/errors.ts";
 import { z } from "zod";
-import { db, one, stmt } from "../db";
+import { db, one, stmt } from "../db/connection";
 import { dayOf } from "../content/initial";
 
 const time = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/);

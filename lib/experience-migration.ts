@@ -1,8 +1,8 @@
 import { texts } from "../config/texts.ts";
-import { all, stmt } from "../db";
+import { all, stmt } from "../db/connection";
 import type { State } from "../content/initial";
 import type { Reading } from "../content/activity";
-import { eventRelativeTime } from "./friend-memory";
+import { eventRelativeTime } from "./promise-timing";
 
 // Called under the resident lease. The version, evidence corrections and archive epoch commit together.
 export async function upgradeExperience(state: State) {

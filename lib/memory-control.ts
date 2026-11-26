@@ -1,7 +1,8 @@
 import { memoryControlErrors } from "../config/texts/errors.ts";
-import { all, db, memory, one, stmt, type Memory } from "../db";
+import { all, db, one, stmt } from "../db/connection";
+import { memory, type Memory } from "../db/memories";
 import { identityFor, relatedPeers } from "./conversation";
-import { promiseDue } from "./friend-memory";
+import { promiseDue } from "./promise-timing";
 import { anniversaryIn } from "./shared-memory";
 
 export type Correction = "wrong" | "changed" | "avoid";

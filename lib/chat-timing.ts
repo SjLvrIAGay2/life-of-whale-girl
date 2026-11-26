@@ -1,6 +1,6 @@
 import { numbers } from "../config/numbers.ts";
 import type { State } from "../content/initial";
-import type { ChatLine } from "../db";
+import type { ChatLine } from "../db/messages";
 
 export function shanghaiDate(ms:number) {
   return new Date(ms+numbers.defaults.shanghaiOffsetMs).toISOString().slice(0,16);

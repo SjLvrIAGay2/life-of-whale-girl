@@ -1,201 +1,16 @@
 import { cabinErrors } from "../config/texts/errors.ts";
-import { guides } from "../config/tool-guides/objects";
-import { z } from "zod";
 import { createHash } from "node:crypto";
-import { one, saveVersion, stmt, type Setting } from "../db";
+import { one, stmt } from "../db/connection";
 import type { State } from "../content/initial";
-import cabinGuide from "../config/tool-guides/cabin.md?raw";
 import type { Outcome } from "./action-result";
-import {
-  behaviorSchema,
-  capabilities,
-  data,
-  definition,
-  destination,
-  itemId,
-  key,
-  properties,
-  propertyPatch,
-  regionList,
-  visibility,
-  volume,
-  checkDimensions,
-  type Behavior,
-  type Item,
-} from "./cabin-model";
+import { data, definition, properties, checkDimensions, type Item } from "./cabin-model";
 import { describeBehavior, runBehavior, type ObjectHost } from "./cabin-behavior";
 import { Cabin, loadCabin, syncFurniture } from "./cabin-store";
 import { actionProblem } from "./diagnostics";
+import { operations, type Command, labels } from "./cabin-commands";
+import { manual, catalogPage, inspect } from "./cabin-catalog";
+import { editObjectAction } from "./cabin-action-versions";
 
-const opKey = { requestId: z.string().trim().min(1).max(128).default(() => crypto.randomUUID()) };
-const target = { id: itemId };
-const action = { ...target, action: key };
-const catalog = z
-  .object({
-    op: z.literal("catalog"),
-    query: z.string().max(100).default(""),
-    type: key.optional(),
-    parent: itemId.optional(),
-    offset: z.number().int().nonnegative().default(0),
-  })
-  .strict();
-const operations = z.discriminatedUnion("op", [
-  catalog,
-  z.object({ op: z.literal("inspect"), ...target, action: key.optional() }).strict(),
-  z.object({ op: z.literal("type"), type: key }).strict(),
-  z
-    .object({
-      op: z.literal("help"),
-      command: z.string().optional(),
-      capability: z.enum(capabilities).optional(),
-    })
-    .strict(),
-  z.object({ op: z.literal("define"), ...opKey, type: key, definition }).strict(),
-  z
-    .object({ op: z.literal("defaults"), ...opKey, type: key, patch: z.record(z.string(), z.unknown()) })
-    .strict(),
-  z.object({ op: z.literal("create"), ...opKey, type: key, to: destination.optional() }).strict(),
-  z
-    .object({
-      op: z.literal("update"),
-      ...opKey,
-      ...target,
-      props: propertyPatch.optional(),
-      state: data.optional(),
-      regions: regionList.optional(),
-      refs: z.array(itemId).max(100).optional(),
-      visibility: visibility.optional(),
-    })
-    .strict(),
-  z.object({ op: z.literal("find"), ...target, to: destination }).strict(),
-  z.object({ op: z.literal("move"), ...opKey, ...target, to: destination }).strict(),
-  z.object({ op: z.literal("stow"), ...opKey, ...target }).strict(),
-  z.object({ op: z.literal("remove"), ...opKey, ...target }).strict(),
-  z
-    .object({
-      op: z.literal("consume"),
-      ...opKey,
-      parent: itemId,
-      region: key,
-      type: key,
-      count: z.number().int().min(1).max(256),
-    })
-    .strict(),
-  z.object({ op: z.literal("call"), ...opKey, ...action, args: z.unknown().optional() }).strict(),
-  z
-    .object({
-      op: z.literal("preview"),
-      ...opKey,
-      ...action,
-      behavior: behaviorSchema,
-      args: z.unknown().optional(),
-    })
-    .strict(),
-  z.object({ op: z.literal("activate"), ...opKey, ...action, preview: itemId }).strict(),
-  z.object({ op: z.literal("rollback"), ...opKey, ...action }).strict(),
-]);
-export type Command = z.infer<typeof operations>;
-const commands = operations.options.map((o) => o.shape.op.value);
-const labels: Record<Command["op"], string> = {
-  help: "查看了操作参数",
-  catalog: "查看了对象目录",
-  type: "查看了类型定义",
-  inspect: "查看了物品",
-  define: "登记了新类型",
-  defaults: "更新了新实例的默认值",
-  create: "生成了物品",
-  update: "修改了物品",
-  find: "找到了可放的位置",
-  move: "移动了物品",
-  stow: "收起了整件物品和内容",
-  remove: "移除了物品",
-  consume: "吃掉了物品",
-  call: "调用了对象动作",
-  preview: "试跑成功",
-  activate: "启用了试跑过的动作",
-  rollback: "恢复了上一个动作版本",
-};
-export type Input = z.input<typeof operations>;
-
-
-function manual(cmd: Extract<Command, { op: "help" }>) {
-  if (cmd.capability) return describeBehavior({ capability: cmd.capability });
-  if (!cmd.command) return { usage: cabinGuide.trim(), commands, capabilities, example: guides.create.example };
-  const command = commands.find((op) => op === cmd.command);
-  if (!command) throw Error("找不到操作 " + cmd.command + "。可选 " + commands.join("、"));
-  return guides[command];
-}
-
-function catalogPage(cabin: Cabin, cmd: z.infer<typeof catalog>) {
-  const matches = (value: string) => value.toLowerCase().includes(cmd.query.toLowerCase());
-  const matchesQuery = [...cabin.items.values()].filter(
-    (i) =>
-      cabin.usable(i) &&
-      cabin.reachable(i) &&
-      (!cmd.type || i.type === cmd.type) &&
-      (!cmd.parent || i.at?.parent === cmd.parent) &&
-      (matches(i.id) || matches(i.props.name) || matches(i.type)),
-  );
-  const placed: Item[] = [],
-    stored: Item[] = [];
-  for (const i of matchesQuery) (cabin.path(i).at(-1)?.id === "cabin" ? placed : stored).push(i);
-  const items = [...placed, ...stored];
-  const types = [...cabin.types].filter(
-    ([id, d]) => (!cmd.type || id === cmd.type) && (matches(id) || matches(d.name)),
-  );
-  const end = cmd.offset + 24;
-  return {
-    types: types.slice(cmd.offset, end).map(([type, d]) => ({ type, name: d.name })),
-    items: items
-      .slice(cmd.offset, end)
-      .map((i) => ({ id: i.id, type: i.type, name: i.props.name, at: i.at })),
-    total: items.length,
-    nextOffset: Math.max(types.length, items.length) > end ? end : undefined,
-  };
-}
-function visibleState(item: Item) {
-  const record = item.state.legacy;
-  if (!item.importedFurniture && item.type === "keepsake" && record && typeof record === "object" && !Array.isArray(record) &&
-      record.id === item.id && typeof record.kind === "string" && typeof record.x === "number" && typeof record.y === "number") {
-    const { legacy: _, ...state } = item.state;
-    return state;
-  }
-  return item.state;
-}
-function inspect(cabin: Cabin, item: Item) {
-  const children = cabin.children(item.id).filter((i) => cabin.usable(i));
-  const regions = Object.values(item.regions);
-  return {
-    id: item.id,
-    type: item.type,
-    props: item.props,
-    volumeCm3: volume(item.props),
-    canContain: regions.some((r) => r.relation === "inside"),
-    canSupport: regions.some((r) => r.relation === "on"),
-    canHang: regions.some((r) => r.relation === "hang"),
-    totalMassG: cabin.mass(item),
-    state: visibleState(item),
-    at: item.at,
-    refs: item.refs.filter((id) => cabin.usable(cabin.get(id))),
-    path: cabin.path(item).map((i) => i.id),
-    visibility: item.visibility,
-    regions: item.regions,
-    counts: Object.fromEntries(
-      Object.keys(item.regions).flatMap((k) => {
-        const r = item.regions[k];
-        return "gate" in r && r.gate && item.state[r.gate] !== true
-          ? []
-          : [[k, children.filter((i) => i.at!.region === k).length]];
-      }),
-    ),
-    actions: Object.fromEntries(
-      Object.entries(item.actions).map(([k, b]) => [
-        k,
-        describeBehavior(b),
-      ]),
-    ),
-  };
-}
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
   if (value && typeof value === "object")
@@ -206,8 +21,6 @@ function canonical(value: unknown): unknown {
     );
   return value;
 }
-type Draft = { item: string; action: string; base: string | null; behavior: string; args: string };
-const versionName = (item: Item, action: string) => "cabin/" + encodeURIComponent(item.id) + "/" + action;
 async function apply(
   cabin: Cabin,
   cmd: Command,
@@ -319,64 +132,10 @@ async function apply(
       cabin.touch(item);
       return { id: item.id, action: cmd.action, version: item.versions[cmd.action] ?? "initial", result };
     }
-    case "preview": {
-      const sample = structuredClone(item);
-      const result = await runBehavior(sample, cmd.behavior, cmd.args, host, true);
-      const id = crypto.randomUUID();
-      writes.push(
-        stmt(
-          "INSERT INTO cabin_previews VALUES(?,?,?,?,?,?)",
-          id,
-          item.id,
-          cmd.action,
-          item.versions[cmd.action] ?? null,
-          JSON.stringify(cmd.behavior),
-          JSON.stringify(cmd.args ?? {}),
-        ),
-      );
-      return {
-        preview: id,
-        next: { action: "object", object: { op: "activate", id: item.id, action: cmd.action, preview: id } },
-        result, state: visibleState(sample),
-      };
-    }
-    case "activate": {
-      const draft = await one<Draft>("SELECT * FROM cabin_previews WHERE id=?", cmd.preview);
-      if (!draft || draft.item !== item.id || draft.action !== cmd.action)
-        throw Error(cabinErrors.missingPreview);
-      if ((item.versions[cmd.action] ?? null) !== draft.base) throw Error(cabinErrors.stalePreview);
-      const behavior: Behavior = JSON.parse(draft.behavior);
-      const args = JSON.parse(draft.args);
-      await runBehavior(structuredClone(item), behavior, args, host, true);
-      const id = crypto.randomUUID(),
-        before = item.actions[cmd.action] ?? null;
-      writes.push(
-        saveVersion(versionName(item, cmd.action), JSON.stringify({ behavior, before }), draft.base, now, id),
-        stmt("DELETE FROM cabin_previews WHERE id=?", cmd.preview),
-      );
-      item.actions[cmd.action] = behavior;
-      item.versions[cmd.action] = id;
-      cabin.touch(item);
-      return {
-        id: item.id, action: cmd.action, version: id,
-        next: { action: "object", object: { op: "call", id: item.id, action: cmd.action, args } },
-      };
-    }
-    case "rollback": {
-      const v = await one<Setting>(
-        "SELECT * FROM agent_versions WHERE id=? AND name=?",
-        item.versions[cmd.action] ?? "",
-        versionName(item, cmd.action),
-      );
-      if (!v) throw Error(cabinErrors.initialVersion);
-      const before = JSON.parse(v.value).before as Behavior | null;
-      if (before) item.actions[cmd.action] = before;
-      else delete item.actions[cmd.action];
-      if (v.parent) item.versions[cmd.action] = v.parent;
-      else delete item.versions[cmd.action];
-      cabin.touch(item);
-      return { id: item.id, action: cmd.action, version: v.parent, available: !!before };
-    }
+    case "preview":
+    case "activate":
+    case "rollback":
+      return editObjectAction(cabin, item, cmd, host, now, writes);
   }
 }
 
@@ -446,17 +205,6 @@ export async function cabinAction(
     writes.push(stmt("INSERT INTO cabin_requests VALUES(?,?,?)", id, fingerprint, JSON.stringify(outcome)));
   return { outcome, writes };
 }
-export async function cabinContext(state: State) {
-  const cabin = await loadCabin(state);
-  const listing = catalogPage(cabin, catalog.parse({ op: "catalog" }));
-  return {
-    latest: state.lastAction?.action === "object" ? state.lastResult : undefined,
-    types: listing.types,
-    items: listing.items.map(({ id, type, name, at }) => {
-      const item = cabin.get(id);
-      return { id, type, name, at: at && { parent: at.parent, region: at.region },
-        regions: Object.keys(item.regions), actions: Object.keys(item.actions) };
-    }),
-    total: listing.total,
-  };
-}
+
+export type { Command, Input } from "./cabin-commands";
+export { cabinContext } from "./cabin-catalog";

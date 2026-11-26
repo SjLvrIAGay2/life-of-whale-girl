@@ -4,7 +4,7 @@ import { modelContract } from "../config/prompts/tasks";
 import { numbers } from "../config/numbers";
 import { links } from "../config/links";
 import { env } from "cloudflare:workers";
-import { currentOverrides, discardModelCall, recordModelCall } from "../db";
+import { currentOverrides, discardModelCall, recordModelCall } from "../db/resident";
 import { measured, type Meter } from "./telemetry";
 import { groundFriendReply } from "./chat-grounding";
 import { modelContext } from "./model-context";

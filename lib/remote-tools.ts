@@ -1,7 +1,7 @@
 import { services } from "../config/operator/services.ts";
 import { remoteToolsErrors } from "../config/texts/errors.ts";
 import { numbers } from "../config/numbers.ts";
-import { one, stmt } from "../db";
+import { one, stmt } from "../db/connection";
 import { z } from "zod";
 import { toolName } from "./toolbox";
 // The operator delegates one named remote operation. It can write a private tool result,

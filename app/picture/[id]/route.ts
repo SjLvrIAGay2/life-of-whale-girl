@@ -1,4 +1,4 @@
-import { one } from "../../../db";
+import { one } from "../../../db/connection";
 import { assetBytes, communitySticker } from "../../../lib/community-art";
 import { operator } from "../../../lib/security";
 export const dynamic = "force-dynamic";

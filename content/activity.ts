@@ -4,7 +4,7 @@ import { sourceNames, levelKeys, verbKeys, readingFailures } from "../config/tex
 import { numbers } from "../config/numbers.ts";
 import type { Overrides } from "../config/options.ts";
 import type { Game, GameCommand } from "../lib/games";
-import type { ReadRequest, Story } from "../lib/media";
+import type { ReadRequest, Story } from "../lib/media/reading";
 
 export type Visibility = "hidden" | "summary" | "detail";
 export type Reading = {
