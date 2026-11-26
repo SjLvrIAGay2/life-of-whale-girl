@@ -16,6 +16,11 @@
 !/.openai/
 !/.openai/hosting.json
 
+# 鲸鱼娘自主生活设计与编码交接
+!/docs/
+!/docs/whale-react-life-design.md
+!/docs/whale-react-life-prompt.md
+
 # 网站页面、路由和样式
 !/app/
 !/app/activity.tsx
