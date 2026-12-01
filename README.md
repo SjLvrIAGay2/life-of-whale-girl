@@ -139,6 +139,8 @@ resident --restore-drill "$DUMP_PATH" changes.json
 
 本地编码器由 `WHALE_EMBED_DIR` 指定。目录下的 `venv/bin/python` 需要安装 `onnxruntime`、`numpy` 和 `tokenizers`。将 `Xenova/bge-small-zh-v1.5` 版本 `75c43b069aac4d136ba6bc1122f995fedcfd2781` 的 `onnx/model_quantized.onnx` 和 `tokenizer.json` 分别放到 `bge-small-zh-v1.5/model.onnx` 与 `bge-small-zh-v1.5/tokenizer.json`。编码器离线时，日期、原词和已有联想仍可使用。
 
+回归测试使用本地的 `tests/` 目录。性能基准和模型评估还分别需要 `scripts/memory-benchmark.mjs` 和 `scripts/evaluate-memory-model.mjs`。这三处路径均由 Git 忽略。
+
 使用可创建临时数据库、安装扩展和执行恢复的隔离测试账号设置 `WHALE_TEST_DATABASE_URL`。测试为各用例建库并清理。基准使用同一真实编码器，输出受众分布、执行计划、精确与 HNSW 的耗时和前十二条召回率。
 
 ```sh

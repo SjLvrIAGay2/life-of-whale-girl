@@ -286,8 +286,6 @@
 !/scripts/build-verified.sh
 !/scripts/package-save.mjs
 !/scripts/export-archive.sql
-!/scripts/memory-benchmark.mjs
-!/scripts/evaluate-memory-model.mjs
 !/scripts/execution-profile.mjs
 !/scripts/install-ci.mjs
 !/scripts/install-ci.sh
@@ -310,24 +308,21 @@
 !/scripts/vite/sites-vite-plugin.LICENSE
 !/scripts/vite/sites-vite-plugin.ts
 
-# 业务回归测试
-!/tests/
-!/tests/bili-subtitle-progress.test.mjs
-!/tests/bili-subtitles.test.mjs
-!/tests/chat-sleep-timing.test.mjs
-!/tests/media-sources.test.mjs
-!/tests/resident-fixture.mjs
-!/tests/life-turn.test.mjs
-!/tests/life-morning.test.mjs
-!/tests/life-fixture.mjs
-!/tests/life-api.test.mjs
-!/tests/resident-migration.test.mjs
-!/tests/memory-postgresql.test.mjs
-!/tests/qq-delivery.test.mjs
-!/tests/cabin-command.test.mjs
-!/tests/public-mirror.test.mjs
-
 # 本地依赖包和第三方许可
 !/vendor/
 !/vendor/HEYBOX-LICENSE.txt
 !/vendor/yuki-ui-react-0.1.0.tgz
+
+# 测试、夹具与本地验收脚本
+test/
+tests/
+__tests__/
+test.*
+test-*
+test_*
+*.test.*
+*.spec.*
+*-test.*
+*_test.*
+/scripts/memory-benchmark.mjs
+/scripts/evaluate-memory-model.mjs
