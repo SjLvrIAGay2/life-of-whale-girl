@@ -22,7 +22,7 @@ function network(t: Acting) {
 }
 export async function bookmarks(t: Acting, page: number): Promise<Receipt> {
   const rows = await all<Book>(
-    "SELECT * FROM life_bookmarks WHERE scope IN ('public',?) ORDER BY rowid DESC LIMIT 6 OFFSET ?",
+    "SELECT * FROM life_bookmarks WHERE scope IN ('public',?) ORDER BY ordinal DESC LIMIT 6 OFFSET ?",
     t.life.scope,
     (page - 1) * 6,
   );
@@ -154,9 +154,9 @@ export async function startReading(t: Acting, id: string, after?: string): Promi
 }
 export async function finishReading(t: Acting) {
   const p = t.life.pause!;
-  const row = await one<{ body: string; title: string; source: string; level: string }>(
-    `SELECT p.body,b.title,b.source,b.level FROM life_passages p JOIN life_bookmarks b
-    ON b.id=p.book WHERE p.book=? AND p.part=? AND b.position=?`,
+  const row = await one<{ body: string; title: string; source: string; level: string; version:number }>(
+    `SELECT p.body,b.title,b.source,b.level,s.version FROM life_passages p JOIN life_bookmarks b ON b.id=p.book
+    JOIN sources s ON s.id='book:'||b.id AND s.status='active' WHERE p.book=? AND p.part=? AND b.position=?`,
     p.book,
     p.part,
     p.part! - 1,
@@ -166,9 +166,10 @@ export async function finishReading(t: Acting) {
   if (t.state.currentActivity)
     t.writes.push(
       stmt(
-        `UPDATE activities SET detail=json_set(detail,
-    '$.detail.level',?,'$.detail.items[0].body',?,'$.detail.offset',?,'$.detail.coverage',?)
-    WHERE id=? AND json_extract(detail,'$.readingTarget')=?`,
+        `UPDATE activities SET detail=jsonb_set(jsonb_set(jsonb_set(jsonb_set(detail,
+    '{detail,level}',to_jsonb(?::text)),'{detail,items,0,body}',to_jsonb(?::text)),
+    '{detail,offset}',to_jsonb(?::integer)),'{detail,coverage}',to_jsonb(?::text))
+    WHERE id=? AND (detail::jsonb#>>'{readingTarget}')=?`,
         row.level,
         row.body,
         p.part,
@@ -189,6 +190,7 @@ export async function finishReading(t: Acting) {
       p.book +
       " 停在段末。\n原文：" +
       row.body,
-    memory: { kind: "observation", source: row.source },
+    perception:true,perceivedText:row.title+"\n"+row.body,refs:{["book:"+p.book]:row.version},
+    memory: { kind: "observation", source: row.source,evidence:["book:"+p.book] },
   };
 }

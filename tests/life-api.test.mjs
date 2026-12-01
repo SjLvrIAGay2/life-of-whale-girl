@@ -3,7 +3,7 @@ import test from "node:test";
 import { residentFixture } from "./resident-fixture.mjs";
 
 async function lifeAPI(t) {
-  const { GET, POST, env, sqlite, prepareWorkEdit, workEvidenceChoices } = await residentFixture(t, `
+  const { GET, POST, env, sql, prepareWorkEdit, workEvidenceChoices } = await residentFixture(t, `
     export { GET, POST } from "./app/api/v1/life/[operation]/route";
     export { prepareWorkEdit, workEvidenceChoices } from "./lib/works";
   `);
@@ -18,12 +18,12 @@ async function lifeAPI(t) {
     const res = await (method === "GET" ? GET : POST)(req, { params: Promise.resolve({ operation }) });
     return [res.status, await res.json()];
   }
-  return { sqlite, call, prepareWorkEdit, workEvidenceChoices };
+  return { sql, call, prepareWorkEdit, workEvidenceChoices };
 }
 
 test("绘画进展只接受这件作品的画稿，公开历史排除旧存档中误记的起床事件", async t => {
-  const { sqlite, call, prepareWorkEdit, workEvidenceChoices } = await lifeAPI(t);
-  sqlite.exec(`
+  const { sql, call, prepareWorkEdit, workEvidenceChoices } = await lifeAPI(t);
+  await sql.exec(`
     INSERT INTO works VALUES ('canvas','public','窗边','drawing','active',1,1,''),
       ('other','public','台灯','drawing','active',1,1,'');
     INSERT INTO drawings(id,made,scope,title,svg) VALUES
@@ -61,11 +61,11 @@ test("绘画进展只接受这件作品的画稿，公开历史排除旧存档�
   assert.equal(otherProcess.id, "other");
   const [, journal] = await call("GET", "home", { query: "?archive=journal&series=canvas" });
   assert.deepEqual(journal.posts.map(p => p.day), ["2026-11-25"]);
-  assert.equal(sqlite.prepare("SELECT body FROM memories WHERE id='woke'").get().body, "起床了。");
+  assert.equal((await sql.prepare("SELECT body FROM memories WHERE id='woke'").get()).body, "起床了。");
 });
 
 test("管理和桥接入口先按操作校验来源、凭据，再读请求体，保留各自的错误响应", async t => {
-  const { call, sqlite } = await lifeAPI(t);
+  const { call, sql } = await lifeAPI(t);
   const badOrigin = { headers: { origin: "https://other.test" }, body: "?" };
   assert.deepEqual(await call("GET", "studio"), [401, { error: "需要站主凭据" }]);
   assert.deepEqual(await call("GET", "admin"), [401, { error: "入口不可用" }]);
@@ -77,17 +77,17 @@ test("管理和桥接入口先按操作校验来源、凭据，再读请求体�
   assert.deepEqual(await call("POST", "name", { body: "?" }), [401, { error: "需要站主凭据" }]);
   const name = body => call("POST", "name", { owner: true, body: JSON.stringify({ name: body }) });
   assert.deepEqual(await name(" "), [400, { error: "站名须在四十字以内" }]);
-  const room = JSON.parse(sqlite.prepare("SELECT state FROM resident").get().state).room;
+  const room = JSON.parse((await sql.prepare("SELECT state FROM resident").get()).state).room;
   assert.deepEqual(await name(" 测试之家 "), [200, { ok: true, room, name: "测试之家" }]);
-  assert.equal(sqlite.prepare("SELECT lease FROM resident").get().lease, null);
+  assert.equal((await sql.prepare("SELECT lease FROM resident").get()).lease, null);
 });
 
 test("公开画廊和活动详情过滤私有记录，工作室草稿仅在预览和发布后可见", async t => {
-  const { call, sqlite } = await lifeAPI(t);
-  const draw = sqlite.prepare("INSERT INTO drawings(id,made,scope,title,svg) VALUES(?,1,?,?,'')");
-  draw.run("yes", "public", "公开画稿");
-  draw.run("no", "self", "私有画稿");
-  sqlite.exec(`INSERT INTO activities VALUES('private-act',1,2,'hidden','{"detail":{"kind":"room","description":"私有活动"}}')`);
+  const { call, sql } = await lifeAPI(t);
+  const draw = sql.prepare("INSERT INTO drawings(id,made,scope,title,svg) VALUES(?,1,?,?,'')");
+  await draw.run("yes", "public", "公开画稿");
+  await draw.run("no", "self", "私有画稿");
+  await sql.exec(`INSERT INTO activities VALUES('private-act',1,2,'hidden','{"detail":{"kind":"room","description":"私有活动"}}')`);
   assert.deepEqual(await call("GET", "activity", { query: "?id=private-act" }), [404, { error: "没有这次公开活动" }]);
   assert.deepEqual(await call("GET", "work-history", { query: "?private&art=no" }), [404, { error: "入口不可用" }]);
   const [status, home] = await call("GET", "home", { query: "?archive=gallery" });

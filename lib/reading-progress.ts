@@ -6,10 +6,10 @@ import type { ReadRequest } from "./media/reading";
 
 // Visits are the source of truth. A bookmark on an account list describes that account's history.
 // Only the resident's own attempts at a particular item contribute to these counts and positions.
-const source = "json_extract(detail,'$.detail.source')";
-const target = "coalesce(json_extract(detail,'$.readingTarget'),json_extract(detail,'$.detail.items[0].id'))";
-const focused = `json_extract(detail,'$.detail.kind')='reading' AND
-  json_extract(detail,'$.detail.action') IN ('open','subtitles','frames','comments','image')`;
+const source = "(detail::jsonb#>>'{detail,source}')";
+const target = "coalesce((detail::jsonb#>>'{readingTarget}'),(detail::jsonb#>>'{detail,items,0,id}'))";
+const focused = `(detail::jsonb#>>'{detail,kind}')='reading' AND
+  (detail::jsonb#>>'{detail,action}') IN ('open','subtitles','frames','comments','image')`;
 
 type Target = { source: ReadRequest["source"]; id: string };
 type Stage = {
@@ -19,14 +19,14 @@ type Stage = {
 };
 
 export function unreadTitles(sourceName:string, items:{id:string;title:string}[]) {
-  return all<{id:string;title:string}>(`SELECT json_extract(c.value,'$.id') AS id,json_extract(c.value,'$.title') AS title FROM json_each(?) c
-    WHERE NOT EXISTS(SELECT 1 FROM activities WHERE ${focused} AND ${source}=? AND ${target}=json_extract(c.value,'$.id')
-      AND coalesce(json_extract(detail,'$.detail.status'),'ok')='ok')
-    AND json_extract(c.value,'$.id') NOT IN (SELECT json_extract(b.value,'$.id') FROM channel_state b
-      WHERE b.id GLOB 'reading-progress/*' AND json_extract(b.value,'$.source')=? AND json_type(b.value,'$.id')='text'
-      AND (json_extract(b.value,'$.status')='ok' OR (json_type(b.value,'$.status') IS NULL AND
-        (json_extract(b.value,'$.action')='open' OR json_extract(b.value,'$.level') IN ('subtitles','storyboard_viewed'))))
-      AND json_extract(b.value,'$.action') IN ('open','subtitles','frames','comments','image'))
+  return all<{id:string;title:string}>(`SELECT (c.value::jsonb#>>'{id}') AS id,(c.value::jsonb#>>'{title}') AS title FROM jsonb_array_elements(?::jsonb) WITH ORDINALITY c(value,key)
+    WHERE NOT EXISTS(SELECT 1 FROM activities WHERE ${focused} AND ${source}=? AND ${target}=(c.value::jsonb#>>'{id}')
+      AND coalesce((detail::jsonb#>>'{detail,status}'),'ok')='ok')
+    AND (c.value::jsonb#>>'{id}') NOT IN (SELECT (whale_json(b.value)#>>'{id}') FROM channel_state b
+      WHERE b.id LIKE 'reading-progress/%' AND (whale_json(b.value)#>>'{source}')=? AND jsonb_typeof(whale_json(b.value)->'id')='string'
+      AND ((whale_json(b.value)#>>'{status}')='ok' OR ((whale_json(b.value)->'status') IS NULL AND
+        ((whale_json(b.value)#>>'{action}')='open' OR (whale_json(b.value)#>>'{level}') IN ('subtitles','storyboard_viewed'))))
+      AND (whale_json(b.value)#>>'{action}') IN ('open','subtitles','frames','comments','image'))
     ORDER BY c.key`,JSON.stringify(items),sourceName,sourceName);
 }
 type Visit = {
@@ -52,19 +52,19 @@ function position(read: Reading) {
 // position, even after a deliberate reread or after the excerpt has fallen out of the recent stages.
 async function readingPaths(item:Target, requestedPart?:number, retry=false) {
   const rows=await all<{reading:string; made:number; seq:number; part:number; latest:number; furthest:number; endOffset:number|null}>(`WITH visits AS (
-    SELECT rowid AS seq,made,json_extract(detail,'$.detail') AS reading,json_extract(detail,'$.detail.action') AS op,
-      coalesce(json_extract(detail,'$.detail.page'),1) AS page,coalesce(json_extract(detail,'$.detail.offset'),0) AS offset,
-      coalesce(json_extract(detail,'$.detail.status'),'ok') AS status
-    FROM activities WHERE ${focused} AND ${source}=? AND ${target}=? AND json_extract(detail,'$.detail.root') IS NULL
+    SELECT ordinal AS seq,made,(detail::jsonb#>'{detail}') AS reading,(detail::jsonb#>>'{detail,action}') AS op,
+      coalesce((detail::jsonb#>>'{detail,page}')::bigint,1) AS page,coalesce((detail::jsonb#>>'{detail,offset}')::bigint,0) AS read_offset,
+      coalesce((detail::jsonb#>>'{detail,status}'),'ok') AS status
+    FROM activities WHERE ${focused} AND ${source}=? AND ${target}=? AND (detail::jsonb#>>'{detail,root}') IS NULL
   ), selected AS (
     SELECT coalesce(?,(SELECT page FROM visits WHERE op IN ('open','frames','subtitles') ORDER BY made DESC,seq DESC LIMIT 1),1) AS part
   ), ranked AS (
     SELECT reading,made,seq,part,status,
-      min(CASE WHEN status IN ('end_of_article','end_of_frames','end_of_subtitles') THEN offset END) OVER(PARTITION BY op) AS endOffset,
+      min(CASE WHEN status IN ('end_of_article','end_of_frames','end_of_subtitles') THEN read_offset END) OVER(PARTITION BY op) AS "endOffset",
       row_number() OVER(PARTITION BY op ORDER BY made DESC,seq DESC) AS latest,
       row_number() OVER(PARTITION BY op ORDER BY (status='ok') DESC,
-        CASE WHEN op='comments' THEN page ELSE coalesce(json_extract(reading,'$.nextOffset'),offset) END DESC,
-        coalesce(json_extract(reading,'$.atEnd'),0) DESC,made DESC,seq DESC) AS furthest
+        CASE WHEN op='comments' THEN page ELSE coalesce((reading::jsonb#>>'{nextOffset}')::bigint,read_offset) END DESC,
+        coalesce((reading::jsonb#>>'{atEnd}')::boolean::int,0) DESC,made DESC,seq DESC) AS furthest
     FROM visits,selected WHERE op='comments' OR page=part OR (?='heybox' AND op='open')
   ) SELECT * FROM ranked WHERE latest=1 OR (furthest=1 AND status='ok')`,item.source,item.id,requestedPart??null,item.source);
   const attempts=new Map<string,Reading & {made:number;seq:number}>(), progress=new Map<string,Reading>();
@@ -121,21 +121,21 @@ export async function resumeRead(request:ReadRequest):Promise<ReadRequest|undefi
 
 async function materialProgress(item: Target, n:typeof numbers.defaults, offerPaths:boolean, part?:number) {
   const rows = await all<Visit>(`WITH visits AS (
-    SELECT rowid AS seq,made,detail,json_extract(detail,'$.detail.action') AS op,
-      coalesce(json_extract(detail,'$.detail.page'),1) AS page,coalesce(json_extract(detail,'$.detail.root'),'') AS thread,
-      coalesce(json_extract(detail,'$.detail.status'),'ok') AS status,
-      json_array(json_extract(detail,'$.detail.level'),coalesce(json_extract(detail,'$.detail.offset'),0),
-        json_extract(detail,'$.detail.items'),json_extract(detail,'$.detail.comments')) AS content
+    SELECT ordinal AS seq,made,detail,(detail::jsonb#>>'{detail,action}') AS op,
+      coalesce((detail::jsonb#>>'{detail,page}')::bigint,1) AS page,coalesce((detail::jsonb#>>'{detail,root}'),'') AS thread,
+      coalesce((detail::jsonb#>>'{detail,status}'),'ok') AS status,
+      jsonb_build_array((detail::jsonb#>>'{detail,level}'),coalesce((detail::jsonb#>>'{detail,offset}')::bigint,0),
+        (detail::jsonb#>'{detail,items}'),(detail::jsonb#>'{detail,comments}')) AS content
     FROM activities WHERE ${focused} AND ${source}=? AND ${target}=?
   ), ranked AS (
     SELECT *, count(*) OVER stage AS attempts, count(*) OVER (PARTITION BY op,page,thread,status,content) AS identical,
       row_number() OVER (stage ORDER BY made DESC,seq DESC) AS newest,
-      lag(content) OVER (PARTITION BY op,page,thread,(status='ok') ORDER BY made,seq) AS previousContent,
-      row_number() OVER (PARTITION BY op,page,thread,(status='ok') ORDER BY made DESC,seq DESC) AS lastResult
+      lag(content) OVER (PARTITION BY op,page,thread,(status='ok') ORDER BY made,seq) AS "previousContent",
+      row_number() OVER (PARTITION BY op,page,thread,(status='ok') ORDER BY made DESC,seq DESC) AS "lastResult"
     FROM visits WINDOW stage AS (PARTITION BY op,page,thread)
-  ) SELECT made,detail,attempts,identical,newest,CASE WHEN previousContent IS NULL THEN '首次读到'
-      WHEN previousContent=content THEN '和上次相同' WHEN identical>1 THEN '重读以前的内容' ELSE '读到新内容' END AS change FROM ranked
-    WHERE newest=1 OR (status='ok' AND lastResult=1) ORDER BY made DESC,seq DESC LIMIT ?`,item.source,item.id,n.readingStageRows);
+  ) SELECT made,detail,attempts,identical,newest,CASE WHEN "previousContent" IS NULL THEN '首次读到'
+      WHEN "previousContent"=content THEN '和上次相同' WHEN identical>1 THEN '重读以前的内容' ELSE '读到新内容' END AS change FROM ranked
+    WHERE newest=1 OR (status='ok' AND "lastResult"=1) ORDER BY made DESC,seq DESC LIMIT ?`,item.source,item.id,n.readingStageRows);
   const stages = new Map<string,Stage>();
   let title: string | undefined;
   for (const row of rows) {
@@ -160,7 +160,7 @@ async function materialProgress(item: Target, n:typeof numbers.defaults, offerPa
 export async function personalReading(question?:{source?:Target["source"];id?:string;page?:number}, overrides?:Overrides) {
   const n=numbers.read(overrides);
   const targets = await all<Target>(`SELECT ${source} AS source,${target} AS id FROM activities
-    WHERE ${focused} AND ${source} IN ('bili','heybox') AND ${target} IS NOT NULL GROUP BY ${source},${target} ORDER BY max(rowid) DESC LIMIT ?`,n.readingMaterials);
+    WHERE ${focused} AND ${source} IN ('bili','heybox') AND ${target} IS NOT NULL GROUP BY ${source},${target} ORDER BY max(ordinal) DESC LIMIT ?`,n.readingMaterials);
   const focus=(question?.source==="bili" || question?.source==="heybox") && question.id ? {source:question.source,id:question.id} : undefined;
   const isFocus=(item:Target)=>focus?.source===item.source && focus.id===item.id;
   const materials=focus ? [focus,...targets.filter(item=>!isFocus(item))].slice(0,n.readingMaterials) : targets;

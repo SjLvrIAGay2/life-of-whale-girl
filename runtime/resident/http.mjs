@@ -2,8 +2,6 @@ import { routes } from "../../config/routes.ts";
 import { env } from "../bindings.mjs";
 import { restoreDrill } from "../recovery.mjs";
 import { createServer } from "node:http";
-import { readdirSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { GET, POST } from "../../app/api/v1/life/[operation]/route";
 import { GET as picture } from "../../app/picture/[id]/route";
 import { one } from "../../db/connection";
@@ -25,11 +23,9 @@ export function createResidentServer({ site, mirror, backupResident, after }) {
     if(op==="health" && req.method==="POST" && editor) {
       const {probe}=await req.clone().json();
       if(probe==="restore") {
-        await backupResident(true);
-        const dir=join(dirname(dirname(env.WHALE_DB)),"recovery");
-        const name=readdirSync(dir).filter(x=>/^resident-auto-.*-r\d+\.sqlite$/.test(x)).sort().at(-1);
-        if(!name) return Response.json({error:"尚无可演练的备份"},{status:409});
-        const result=restoreDrill(join(dir,name));await healthRecord("restore",result);return Response.json(result);
+        const backup=await backupResident(true);
+        const result=await restoreDrill(backup.path,env.WHALE_DATABASE_URL);
+        await healthRecord("restore",result);return Response.json(result);
       }
       if(probe==="mirror") {await mirror(true);return Response.json({result:JSON.parse((await one("SELECT value FROM channel_state WHERE id='health/mirror'")).value)});}
     }

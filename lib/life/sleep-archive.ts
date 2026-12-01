@@ -1,4 +1,6 @@
-import { all, db, one, stmt } from "../../db/connection";
+import type { Statement } from "../../db/connection";
+import { all, batch, one, stmt, transaction } from "../../db/connection";
+import { frame } from "./context";
 import { memory } from "../../db/memories";
 import { record } from "../activities";
 import { beginSleep } from "../sleep";
@@ -29,26 +31,24 @@ export async function seal(
       : reason === "dozed"
         ? " · 休息途中睡着了。"
         : " · 身体确认睡着了。");
+  if (budget) t.writes.push(frame(life.id,"not_sent",life.scope,now,life.turns+1,0,budget));
   t.writes.push(
     log(life.id, now, "end", "self", { text, memory: { kind: "event" } }),
-    // Snapshot world rows inside the same transaction as sleep. A racing QQ receipt
-    // then belongs unambiguously to one side of the handoff.
-    stmt(
-      `UPDATE life_sessions SET ended=?,reason=?,handoff=json_set(?,
-      '$.bookmarks',json((SELECT json_group_array(json_object('id',id,'position',position)) FROM life_bookmarks)),
-      '$.works',json((SELECT json_group_array(json_object('id',id,'state',state,'next',next)) FROM works WHERE state<>'hidden')),
-      '$.jobs',json((SELECT json_group_array(json_object('id',id,'state',state,'art',art)) FROM art_jobs WHERE state NOT IN ('done','failed'))),
-      '$.promises',json((SELECT json_group_array(json_object('id',id,'scope',scope,'due',due,'quote',quote)) FROM memories
-        WHERE kind='promise' AND resolved=0 AND hidden=0)),
-      '$.outbox',json((SELECT json_group_array(json_object('id',m.id,'peer',m.peer,'art',m.art,'state',coalesce(d.state,'queued')))
-        FROM messages m LEFT JOIN deliveries d ON d.id=m.id WHERE m.side='out' AND coalesce(d.state,'queued') IN
-        ('queued','preparing','sending','retry','unknown'))))
-      WHERE id=? AND ended IS NULL`,
-      now,
-      reason,
-      JSON.stringify(handoff),
-      life.id,
-    ),
+    stmt(`UPDATE life_sessions SET handoff=?::jsonb || jsonb_build_object(
+      'bookmarks',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'position',position) ORDER BY id),'[]') FROM life_bookmarks),
+      'works',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'state',state,'next',next) ORDER BY id),'[]') FROM works WHERE state<>'hidden'),
+      'jobs',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'state',state,'art',art) ORDER BY id),'[]') FROM art_jobs WHERE state NOT IN ('done','failed')),
+      'promises',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',id,'scope',scope,'due',due,'quote',quote) ORDER BY id),'[]') FROM available_memories WHERE kind='promise' AND resolved=0),
+      'outbox',(SELECT coalesce(jsonb_agg(jsonb_build_object('id',m.id,'peer',m.peer,'art',m.art,'state',coalesce(d.state,'queued')) ORDER BY m.ordinal),'[]')
+        FROM messages m LEFT JOIN deliveries d ON d.id=m.id WHERE m.side='out' AND coalesce(d.state,'queued') IN ('queued','preparing','sending','retry','unknown')))
+      WHERE id=? AND ended IS NULL`, JSON.stringify(handoff),life.id),
+    stmt(`SELECT append_frame(id,'handoff','internal',?, ?,0,handoff,coalesce((
+      SELECT jsonb_object_agg(id,version) FROM sources WHERE status='active' AND id IN (
+        SELECT key FROM life_context_frames f CROSS JOIN LATERAL jsonb_object_keys(f.refs) key WHERE f.session_id=life_sessions.id
+        UNION SELECT 'memory:'||id FROM available_memories WHERE kind='promise' AND resolved=0)), '{}'))
+      FROM life_sessions WHERE id=?`,now,life.turns,life.id),
+    stmt("UPDATE life_sessions SET ended=?,reason=? WHERE id=? AND ended IS NULL",now,reason,life.id),
+    stmt("SELECT seal_context(?)",life.id),
   );
   // The previous physiological episode has ended, even if she never got out of bed.
   delete state.sleepSession;
@@ -63,8 +63,9 @@ export async function seal(
 // One bounded, restartable pass. Archive rows remain immutable. The source ID and cursor
 // commit with the derived evidence, so two memory workers can safely overlap.
 export async function recycleSleep(at = Date.now(), limit = 16) {
+  return transaction(async () => {
   const session = await one<{ id: string; memory_cursor: number }>(
-    "SELECT id,memory_cursor FROM life_sessions WHERE ended IS NOT NULL AND recycled IS NULL ORDER BY ended,rowid LIMIT 1",
+    "SELECT id,memory_cursor FROM life_sessions WHERE ended IS NOT NULL AND recycled IS NULL ORDER BY ended,ordinal LIMIT 1 FOR UPDATE SKIP LOCKED",
   );
   if (!session) return false;
   const count = Math.max(1, Math.min(limit, 32));
@@ -74,10 +75,10 @@ export async function recycleSleep(at = Date.now(), limit = 16) {
     session.memory_cursor,
     count,
   );
-  const writes: D1PreparedStatement[] = [];
+  const writes: Statement[] = [];
   for (const row of rows) {
     const data: Note & Partial<ActionLog> = JSON.parse(row.data);
-    if (!data.memory) continue;
+    if (!data.memory || !(await one("SELECT 1 FROM sources WHERE id=? AND status='active'", "log:life/"+session.id+"/"+row.seq))) continue;
     const source = "life/" + session.id + "/" + row.seq;
     const scope = data.resultScope ?? row.scope;
     writes.push(
@@ -99,7 +100,7 @@ export async function recycleSleep(at = Date.now(), limit = 16) {
   const cursor = rows.at(-1)?.seq ?? session.memory_cursor;
   writes.push(
     stmt(
-      `UPDATE life_sessions SET memory_cursor=max(memory_cursor,?),
+      `UPDATE life_sessions SET memory_cursor=greatest(memory_cursor,?),
     recycled=CASE WHEN NOT EXISTS(SELECT 1 FROM life_log WHERE session=? AND seq>?) THEN coalesce(recycled,?) ELSE recycled END WHERE id=?`,
       cursor,
       session.id,
@@ -108,6 +109,9 @@ export async function recycleSleep(at = Date.now(), limit = 16) {
       session.id,
     ),
   );
-  await db().batch(writes);
+  writes.push(stmt(`UPDATE memory_tasks SET progress=?,status=CASE WHEN s.recycled IS NULL THEN 'ready' ELSE 'done' END
+    FROM life_sessions s WHERE s.id=? AND memory_tasks.id='archive/'||s.id`,cursor,session.id));
+  await batch(writes);
   return true;
+  });
 }

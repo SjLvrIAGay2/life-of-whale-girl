@@ -128,6 +128,9 @@
 !/lib/life/painting-queue.ts
 !/lib/life/tick.ts
 !/lib/life/awake.ts
+!/lib/life/context.ts
+!/lib/life/associations.ts
+!/lib/life/cues.ts
 !/lib/life/react-model.ts
 !/lib/life/react-tools.ts
 !/lib/life/life-events.ts
@@ -261,6 +264,7 @@
 !/runtime/public-archive.mjs
 !/runtime/qq-codec.mjs
 !/runtime/recovery.mjs
+!/runtime/save-package.mjs
 !/runtime/resident.mjs
 !/runtime/web.mjs
 !/runtime/website.tsx
@@ -280,6 +284,10 @@
 !/scripts/bridge-http.mjs
 !/scripts/bridge-http.ps1
 !/scripts/build-verified.sh
+!/scripts/package-save.mjs
+!/scripts/export-archive.sql
+!/scripts/memory-benchmark.mjs
+!/scripts/evaluate-memory-model.mjs
 !/scripts/execution-profile.mjs
 !/scripts/install-ci.mjs
 !/scripts/install-ci.sh
@@ -314,6 +322,7 @@
 !/tests/life-fixture.mjs
 !/tests/life-api.test.mjs
 !/tests/resident-migration.test.mjs
+!/tests/memory-postgresql.test.mjs
 !/tests/qq-delivery.test.mjs
 !/tests/cabin-command.test.mjs
 !/tests/public-mirror.test.mjs

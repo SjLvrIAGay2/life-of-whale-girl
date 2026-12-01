@@ -21,7 +21,7 @@ export async function qqBridge(req: Request) {
   const b = await input(req, 88000);
   if (b.action === "ready") {
     await stmt(
-      "INSERT OR REPLACE INTO channel_state VALUES('qq-ready',?)",
+      "INSERT INTO channel_state VALUES('qq-ready',?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
       String(Date.now()),
     ).run();
     return json({ ok: true });
@@ -33,7 +33,7 @@ export async function qqBridge(req: Request) {
   }
   if (b.action === "gateway") {
     await stmt(
-      "INSERT OR REPLACE INTO channel_state VALUES('bridge-health',?)",
+      "INSERT INTO channel_state VALUES('bridge-health',?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
       String(Date.now()),
     ).run();
   }

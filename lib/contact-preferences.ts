@@ -1,7 +1,7 @@
 import { numbers } from "../config/numbers.ts";
 import { contactPreferencesErrors } from "../config/texts/errors.ts";
 import { z } from "zod";
-import { db, one, stmt } from "../db/connection";
+import { batch, one, stmt } from "../db/connection";
 import { dayOf } from "../content/initial";
 
 const time = z.string().regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/);
@@ -34,14 +34,14 @@ export async function setContactPreferences(identity:string, raw:unknown) {
   if(!!prefs.textStart!==!!prefs.textEnd || (prefs.textStart && prefs.textStart===prefs.textEnd))
     throw Error(contactPreferencesErrors.textHours);
   const writes=[];
-  if (Object.keys(partial).length) writes.push(stmt("INSERT INTO channel_state VALUES(?,?) ON CONFLICT(id) DO UPDATE SET value=json_patch(channel_state.value,excluded.value)",
+  if (Object.keys(partial).length) writes.push(stmt("INSERT INTO channel_state VALUES(?,?) ON CONFLICT(id) DO UPDATE SET value=(channel_state.value::jsonb || excluded.value::jsonb)::text",
     "contact-prefs/"+identity,JSON.stringify(partial)));
   if (proactive!==undefined) writes.push(proactive ? stmt("DELETE FROM channel_state WHERE id=?","chat-quiet/"+identity)
-    : stmt("INSERT OR REPLACE INTO channel_state VALUES(?,'1')","chat-quiet/"+identity));
+    : stmt("INSERT INTO channel_state VALUES(?,'1') ON CONFLICT(id) DO UPDATE SET value=excluded.value","chat-quiet/"+identity));
   if(proactive!==undefined) writes.push(stmt("INSERT INTO reply_turns VALUES(?,?,?,?,?)",crypto.randomUUID(),
     "chat:"+identity,Date.now(),"contact_preference",JSON.stringify({reason:proactive?"已允许主动联系":"好友关闭了主动联系"})));
   if (!writes.length) throw Error(contactPreferencesErrors.noChange);
-  await db().batch(writes);
+  await batch(writes);
   return Object.keys(partial).length ? {...prefs,proactive} : {proactive};
 }
 export function contactAllowed(prefs:ContactPreferences, now:number, due:boolean) {

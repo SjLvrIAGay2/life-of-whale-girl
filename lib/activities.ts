@@ -1,3 +1,4 @@
+import type { Statement } from "../db/connection";
 import { texts } from "../config/texts.ts";
 import { all, one, stmt } from "../db/connection";
 import type { Memory } from "../db/memories";
@@ -7,7 +8,7 @@ import { gameCatalog, legalMoves, playGame, type Game, type GameCommand } from "
 import { isBiliAccountRead, type Observation, type ReadRequest } from "./media/reading";
 import { reflectionActivities } from "./reflection";
 type Row = { id: string; made: number; until: number; visibility: Visibility; detail: string };
-type Turn = { state: State; now: number; writes: D1PreparedStatement[] };
+type Turn = { state: State; now: number; writes: Statement[] };
 function insertActivity(id:string, made:number, until:number, visibility:Visibility, detail:Experience, readingTarget?:string) {
   return stmt("INSERT INTO activities(id,made,until,visibility,detail) VALUES(?,?,?,?,?)",
     id,made,until,visibility,JSON.stringify({detail,readingTarget}));
@@ -15,7 +16,7 @@ function insertActivity(id:string, made:number, until:number, visibility:Visibil
 export function endActivity(t: Turn) {
   if (t.state.currentActivity)
     t.writes.push(
-      stmt("UPDATE activities SET until=MIN(until,?) WHERE id=?", t.now, t.state.currentActivity),
+      stmt("UPDATE activities SET until=LEAST(until,?) WHERE id=?", t.now, t.state.currentActivity),
     );
   t.state.currentActivity = undefined;
 }
@@ -87,7 +88,7 @@ export async function play(t: Turn, command: GameCommand, eventId: string) {
     command.op === "start"
       ? null
       : await one<{ id: string; position: string }>(
-          "SELECT id,position FROM play_saves WHERE kind=? AND (? IS NULL OR id=?) ORDER BY updated DESC,rowid DESC LIMIT 1",
+          "SELECT id,position FROM play_saves WHERE kind=? AND (?::text IS NULL OR id=?) ORDER BY updated DESC,ordinal DESC LIMIT 1",
           command.game,
           command.id ?? null,
           command.id ?? null,
@@ -121,10 +122,10 @@ function accountContext(value: unknown) {
 }
 export async function leisureContext(state: State) {
   const saves = await all<{ id: string; kind: Game["kind"]; updated: number; position: string }>(
-    "SELECT * FROM play_saves ORDER BY updated DESC,rowid DESC LIMIT 12",
+    "SELECT * FROM play_saves ORDER BY updated DESC,ordinal DESC LIMIT 12",
   );
   const recent = await reflectionActivities();
-  const bookmarks = await all<{value:string}>("SELECT value FROM channel_state WHERE id GLOB 'reading-progress/*' AND json_extract(value,'$.source') IN ('bili','heybox') ORDER BY rowid DESC LIMIT 6");
+  const bookmarks = await all<{value:string}>("SELECT value FROM channel_state WHERE id LIKE 'reading-progress/%' AND (whale_json(value)#>>'{source}') IN ('bili','heybox') ORDER BY ordinal DESC LIMIT 6");
   return {
     latest: state.lastAction ? accountContext(state.lastResult) : undefined,
     reading: bookmarks.map(row => accountContext(JSON.parse(row.value))),
@@ -178,7 +179,7 @@ async function project(rows: Row[], preference: Visibility, overrides?: State["c
     notes.size
       ? (
           await all<{ id: string }>(
-            "SELECT id FROM activities WHERE visibility='detail' AND id IN (SELECT value FROM json_each(?))",
+            "SELECT id FROM activities WHERE visibility='detail' AND id IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))",
             JSON.stringify([...notes]),
           )
         ).map((r) => r.id)
@@ -193,11 +194,11 @@ async function project(rows: Row[], preference: Visibility, overrides?: State["c
     }
   const drawingIds=result.filter(a=>a.detail?.kind==="draw").map(a=>a.id);
   if (drawingIds.length) {
-    const paintings=await all<{id:string;art:string;title:string}>(`SELECT a.id,d.id AS art,d.title
+    const paintings=await all<{id:string;art:string;title:string}>(`SELECT a.id,min(d.id) AS art,min(d.title) AS title
       FROM activities a JOIN art_jobs j ON j.made=a.made AND j.peer IS NULL AND j.scope='public' AND j.state='done'
       JOIN drawings d ON d.id=j.art AND d.scope='public' JOIN works w ON w.id=j.work AND w.scope='public' AND w.state<>'hidden'
-      WHERE a.id IN (SELECT value FROM json_each(?)) AND (j.id=a.id OR
-        (SELECT count(*) FROM activities same WHERE same.made=a.made AND json_extract(same.detail,'$.detail.kind')='draw')=1)
+      WHERE a.id IN (SELECT value FROM jsonb_array_elements_text(?::jsonb)) AND (j.id=a.id OR
+        (SELECT count(*) FROM activities same WHERE same.made=a.made AND (same.detail::jsonb#>>'{detail,kind}')='draw')=1)
       GROUP BY a.id HAVING count(*)=1`,JSON.stringify(drawingIds));
     const byId=new Map(paintings.map(p=>[p.id,p]));
     for (const a of result) {
@@ -210,7 +211,7 @@ async function project(rows: Row[], preference: Visibility, overrides?: State["c
 export async function activityPage(state: State, offset: number, limit: number) {
   if (state.sharing === "hidden") return [];
   const rows = await all<Row>(
-    "SELECT * FROM activities WHERE visibility<>'hidden' ORDER BY made DESC,rowid DESC LIMIT ? OFFSET ?",
+    "SELECT * FROM activities WHERE visibility<>'hidden' ORDER BY made DESC,ordinal DESC LIMIT ? OFFSET ?",
     limit,
     offset,
   );
@@ -225,7 +226,7 @@ export async function activityArchive(state: State, cursor: number, limit: numbe
     state.sharing === "hidden"
       ? []
       : await all<Row & { position: number }>(
-          "SELECT rowid AS position,* FROM activities WHERE visibility<>'hidden' AND rowid>? ORDER BY rowid LIMIT ?",
+          "SELECT ordinal AS position,* FROM activities WHERE visibility<>'hidden' AND ordinal>? ORDER BY ordinal LIMIT ?",
           cursor,
           limit + 1,
         );
@@ -241,8 +242,8 @@ export async function publicActivities(state: State, pins: string[] = []) {
   if (state.sharing === "hidden") return [];
   const rows = await all<Row>(
     `SELECT * FROM activities WHERE id IN
-    (SELECT id FROM activities WHERE visibility<>'hidden' ORDER BY made DESC,rowid DESC LIMIT 48)
-    OR id IN (SELECT value FROM json_each(?)) ORDER BY made DESC,rowid DESC`,
+    (SELECT id FROM activities WHERE visibility<>'hidden' ORDER BY made DESC,ordinal DESC LIMIT 48)
+    OR id IN (SELECT value FROM jsonb_array_elements_text(?::jsonb)) ORDER BY made DESC,ordinal DESC`,
     JSON.stringify(pins),
   );
   return project(rows, state.sharing ?? "detail",state.config);

@@ -22,7 +22,7 @@ export async function configureQQ(appId: string, secret: string) {
   const { seal } = await import("../vault");
   const value = await seal(JSON.stringify({ appId, secret }));
   await stmt(
-    "INSERT OR REPLACE INTO channel_state VALUES('qq-config',?)",
+    "INSERT INTO channel_state VALUES('qq-config',?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
     value,
   ).run();
   access = undefined;

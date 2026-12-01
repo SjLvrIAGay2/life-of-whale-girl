@@ -1,3 +1,4 @@
+import type { Statement } from "../db/connection";
 import { all, one, stmt } from "../db/connection";
 import { memory, type Memory } from "../db/memories";
 import { dayOf } from "../content/initial";
@@ -27,13 +28,13 @@ export function sharedEntries(scope:string,now:number) {
     AND resolved=0 AND (expires IS NULL OR expires>?) ORDER BY made DESC LIMIT 12`,scope,now);
 }
 export async function relationshipMood(scope:string,now:number) {
-  const m=await one<Memory>("SELECT * FROM memories WHERE scope=? AND kind='relationship_mood' AND hidden=0 AND expires>? ORDER BY made DESC,rowid DESC LIMIT 1",scope,now);
+  const m=await one<Memory>("SELECT * FROM memories WHERE scope=? AND kind='relationship_mood' AND hidden=0 AND expires>? ORDER BY made DESC,ordinal DESC LIMIT 1",scope,now);
   if(!m?.details || !m.expires) return undefined;
   const d=JSON.parse(m.details);
   return {label:m.body,cause:m.quote,strength:Math.round(d.strength*Math.max(0,Math.min(1,(m.expires-now)/(m.expires-m.made)))*100)/100};
 }
 export function sharedWrites(scope:string,raw:any,lines:SourceLine[],now:number,active:Memory[],out:SourceLine[]=[],past:{id:string;body:string;side:string}[]=[]) {
-  const writes:D1PreparedStatement[]=[];
+  const writes:Statement[]=[];
   const feeling=raw?.feeling, source=lines[Number(feeling?.source)-1],cause=trim(feeling?.quote,200),label=trim(feeling?.label,30);
   if(source && cause && source.body.includes(cause) && label && Number.isFinite(feeling.strength) && feeling.strength>=0 && feeling.strength<=1 &&
     Number.isFinite(feeling.hours) && feeling.hours>=0.1 && feeling.hours<=24)
@@ -73,7 +74,7 @@ export function sharedWrites(scope:string,raw:any,lines:SourceLine[],now:number,
         if(previous && text && previous.body.includes(text) && !evidence.includes(previous.id)) evidence.push(previous.id);
       }
       if(reply && !reply.peer?.startsWith("qq-")) evidence.push("chat-out-"+reply.id);
-      if(reply?.peer?.startsWith("qq-")) writes.push(stmt("INSERT OR REPLACE INTO channel_state VALUES(?,?)",
+      if(reply?.peer?.startsWith("qq-")) writes.push(stmt("INSERT INTO channel_state VALUES(?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
         "episode-receipt/"+reply.id,JSON.stringify({id:kind+"-"+line.id,quote:agreed})));
       details=JSON.stringify({friend:quote,resident:reply && !reply.peer?.startsWith("qq-")?agreed:null});
     }

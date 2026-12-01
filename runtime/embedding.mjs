@@ -1,13 +1,13 @@
 import embedding from "../config/operator/embedding.json" with { type:"json" };
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
-// One pipe owned by the resident. Only model files are read outside SQLite.
-export function localEmbedding(database) {
-  const root = join(dirname(dirname(database)), "semantic");
+// The resident owns one encoder subprocess.
+export function localEmbedding(root) {
+  if (!root) return;
   const python = join(root, "venv", "bin", "python");
   if (!existsSync(python) || !existsSync(join(root, "bge-small-zh-v1.5", "model.onnx"))) return;
   let child, pending, queue = Promise.resolve();
@@ -41,7 +41,7 @@ export function localEmbedding(database) {
     });
     return proc;
   }
-  return { model:embedding.model, async encode(texts, query = false) {
+  return { model:embedding.model, close() { child?.kill(); }, async encode(texts, query = false) {
     const task = queue.then(async () => {
       const proc = connect();
       const timer = setTimeout(() => proc.kill(),embedding.timeoutMs);

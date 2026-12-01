@@ -20,15 +20,15 @@ type Row = {
 const linkedRows = `SELECT i.*,coalesce(w.title,d.title) AS title,CASE i.source
   WHEN 'work' THEN CASE WHEN w.state<>'hidden' THEN w.scope END
   WHEN 'picture' THEN CASE WHEN NOT EXISTS (SELECT 1 FROM work_steps s JOIN works owner ON owner.id=s.work
-    WHERE s.art=d.id AND (owner.state='hidden' OR (s.level IS NOT 'reference' AND owner.scope<>d.scope)))
+    WHERE s.art=d.id AND (owner.state='hidden' OR (s.level IS DISTINCT FROM 'reference' AND owner.scope<>d.scope)))
     AND NOT EXISTS (SELECT 1 FROM art_jobs j JOIN works owner ON owner.id=j.work WHERE j.art=d.id AND owner.state='hidden')
     AND NOT EXISTS (SELECT 1 FROM memories m WHERE m.source='/picture/'||d.id AND m.hidden=1) THEN d.scope END
-  WHEN 'game' THEN CASE WHEN g.id IS NULL THEN NULL WHEN json_extract(i.body,'$.createdGame')=1 THEN 'public' WHEN ?='detail' AND EXISTS
-    (SELECT 1 FROM activities a WHERE a.visibility='detail' AND json_extract(a.detail,'$.detail.save')=g.id)
+  WHEN 'game' THEN CASE WHEN g.id IS NULL THEN NULL WHEN (i.body::jsonb#>>'{createdGame}')::boolean::int=1 THEN 'public' WHEN ?='detail' AND EXISTS
+    (SELECT 1 FROM activities a WHERE a.visibility='detail' AND (a.detail::jsonb#>>'{detail,save}')=g.id)
     THEN 'public' ELSE 'self' END END AS scope
   FROM cabin_items i LEFT JOIN works w ON i.source='work' AND i.source_id=w.id
   LEFT JOIN drawings d ON i.source='picture' AND i.source_id=d.id
-  LEFT JOIN play_saves g ON i.source='game' AND i.source_id=g.id ORDER BY i.rowid`;
+  LEFT JOIN play_saves g ON i.source='game' AND i.source_id=g.id ORDER BY i.ordinal`;
 
 export class Cabin extends Space {
   private changed = new Set<string>();

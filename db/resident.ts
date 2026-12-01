@@ -1,10 +1,11 @@
+import type { Statement } from "./connection";
 import type { Overrides } from "../config/options";
 import { dayOf, firstState, residentId, type State } from "../content/initial";
-import { db, one, stmt } from "./connection";
+import { batch, one, stmt } from "./connection";
 
 export async function house(now = Date.now()) {
   await stmt(
-    "INSERT OR IGNORE INTO resident(id,state,revision) VALUES (?,?,0)",
+    "INSERT INTO resident(id,state,revision) VALUES (?,?,0) ON CONFLICT DO NOTHING",
     residentId,
     JSON.stringify(firstState(now)),
   ).run();
@@ -15,7 +16,7 @@ export async function house(now = Date.now()) {
   return { state: JSON.parse(row!.state) as State, revision: row!.revision };
 }
 export async function currentOverrides(): Promise<Overrides | undefined> {
-  const row = await one<{config: string | null}>("SELECT json_extract(state,'$.config') AS config FROM resident WHERE id=?", residentId);
+  const row = await one<{config: string | null}>("SELECT (state::jsonb#>'{config}') AS config FROM resident WHERE id=?", residentId);
   return row?.config ? JSON.parse(row.config) : undefined;
 }
 
@@ -29,7 +30,7 @@ export async function tickLock(now: number) {
     residentId,
     now,
   ).run();
-  return result.meta.changes ? token : null;
+  return result.changes ? token : null;
 }
 export async function unlock(token: string) {
   await stmt(
@@ -49,13 +50,13 @@ export async function recordModelCall(now: number) {
   ).run();
 }
 export async function discardModelCall(now: number) {
-  await stmt("UPDATE resident SET calls=MAX(calls-1,0) WHERE id=? AND budget_day=?", residentId, dayOf(now)).run();
+  await stmt("UPDATE resident SET calls=GREATEST(calls-1,0) WHERE id=? AND budget_day=?", residentId, dayOf(now)).run();
 }
 // All mutations in a turn, including memories and public posts, are fenced by the lease.
 export async function commit(
   token: string,
   state: State,
-  changes: D1PreparedStatement[],
+  changes: Statement[],
   keepLease = false,
 ) {
   const guard = stmt(
@@ -65,5 +66,5 @@ export async function commit(
     JSON.stringify(state),
     residentId,
   );
-  await db().batch([guard, ...changes]);
+  await batch([guard, ...changes]);
 }

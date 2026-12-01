@@ -1,3 +1,4 @@
+import type { Statement } from "../db/connection";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { numbers } from "../config/numbers";
@@ -59,8 +60,8 @@ function interleave<T>(groups:T[][], limit:number) {
 
 // Offsets advance in the same database batch as the lessons. -1 means the source was read to its end.
 export function styleReviewProgress(offsets:Map<string,number>) {
-  return stmt(`INSERT OR REPLACE INTO channel_state(id,value)
-    SELECT 'style-review/'||key,CAST(value AS TEXT) FROM json_each(?)`,JSON.stringify(Object.fromEntries(offsets)));
+  return stmt(`INSERT INTO channel_state(id,value)
+    SELECT 'style-review/'||key,value FROM jsonb_each_text(?::jsonb) ON CONFLICT(id) DO UPDATE SET value=excluded.value`,JSON.stringify(Object.fromEntries(offsets)));
 }
 
 export async function readingStyleBatch(limit:number, now:number) {
@@ -69,8 +70,8 @@ export async function readingStyleBatch(limit:number, now:number) {
     const rows = await all<ObservationRow & {offset:number}>(`SELECT m.id,m.body,m.details,
       CAST(COALESCE(p.value,'0') AS INTEGER) AS offset FROM memories m
       LEFT JOIN channel_state p ON p.id='style-review/'||m.id
-      WHERE m.scope IN ('self','public') AND m.kind='observation' AND m.hidden=0 AND m.made<=? AND m.body GLOB ?
-      AND COALESCE(p.value,'0')<>'-1' ORDER BY m.made DESC,m.rowid DESC LIMIT ?`,now,readingLevels[kind]+"*",limit);
+      WHERE m.scope IN ('self','public') AND m.kind='observation' AND m.hidden=0 AND m.made<=? AND m.body LIKE ?
+      AND COALESCE(p.value,'0')<>'-1' ORDER BY m.made DESC,m.ordinal DESC LIMIT ?`,now,readingLevels[kind]+"%",limit);
     const perReading = rows.map(row=>{
       const samples = observationSamples(row,kind);
       positions.set(row.id,{offset:row.offset,total:samples.length});
@@ -103,7 +104,7 @@ const normalize = (s:string)=>s.normalize("NFKC").toLowerCase().replace(/[^\p{L}
 const sceneText = (s:string)=>s.normalize("NFKC").toLowerCase().replace(/\s+/gu,"");
 
 export function styleWrites(scope:string, raw:unknown, samples:(StyleSample | undefined)[], now:number, limit:number, avoided:string[] = []) {
-  const writes:D1PreparedStatement[] = [];
+  const writes:Statement[] = [];
   const seen = new Set<string>();
   if (!Array.isArray(raw)) return writes;
   for (const entry of raw) {
@@ -120,12 +121,12 @@ export function styleWrites(scope:string, raw:unknown, samples:(StyleSample | un
     const id = "style-"+createHash("sha256").update(JSON.stringify([scope,topic,sample.evidence])).digest("hex");
     // Recheck the source at commit time. A friend can withdraw a message during inference.
     const live = sample.kind==="private_message"
-      ? "SELECT 1 FROM messages WHERE id=? AND side='in' AND handled_at IS NOT NULL AND withheld=0 AND withdrawn=0 AND instr(body,?)>0"
+      ? "SELECT 1 FROM messages WHERE id=? AND side='in' AND handled_at IS NOT NULL AND withheld=0 AND withdrawn=0 AND strpos(body,?)>0"
       : "SELECT 1 FROM memories WHERE id=? AND scope IN ('self','public') AND kind='observation' AND hidden=0";
     const proof = sample.kind==="private_message" ? [sample.evidence.slice("chat-in-".length),quote] : [sample.evidence];
-    writes.push(stmt(`INSERT OR IGNORE INTO memories(id,made,scope,kind,body,source,evidence,topic,quote,category,details)
+    writes.push(stmt(`INSERT INTO memories(id,made,scope,kind,body,source,evidence,topic,quote,category,details)
       SELECT ?,?,?,'style',?,'',?,?,?,?,? WHERE EXISTS(${live}) AND NOT EXISTS
-      (SELECT 1 FROM memories WHERE scope=? AND kind='style' AND topic=? AND hidden=0)`,
+      (SELECT 1 FROM memories WHERE scope=? AND kind='style' AND topic=? AND hidden=0) ON CONFLICT DO NOTHING`,
       id,now,scope,body,JSON.stringify([sample.evidence]),topic,quote,sample.kind,JSON.stringify(guide),...proof,scope,topic));
     if (writes.length>=limit) break;
   }
@@ -156,17 +157,17 @@ export async function chatExpressionGuide(
   const cue = sceneText(latest.trim() || context);
   if (!cue) return [];
   const rows = await all<SavedStyle>(`SELECT s.id,s.body,s.quote,s.details,s.category,
-    CASE WHEN s.category IS NULL THEN o.body END AS legacySource
-    FROM memories s JOIN json_each(s.evidence) e LEFT JOIN memories o ON o.id=e.value
+    CASE WHEN s.category IS NULL THEN o.body END AS "legacySource"
+    FROM memories s CROSS JOIN jsonb_array_elements_text(s.evidence::jsonb) e LEFT JOIN memories o ON o.id=e.value
     WHERE s.kind='style' AND s.hidden=0 AND s.scope IN ('self',?) AND (
       (s.scope='self' AND o.hidden=0 AND o.scope IN ('public','self') AND o.kind='observation' AND
-       ((COALESCE(s.category,'bili_comment')='bili_comment' AND o.body GLOB 'bili / filtered_comments · *')
-       OR (s.category='heybox_discussion' AND o.body GLOB 'heybox / discussion · *')
-       OR (s.category='heybox_article' AND o.body GLOB 'heybox / article · *')))
+       ((COALESCE(s.category,'bili_comment')='bili_comment' AND o.body LIKE 'bili / filtered_comments · %')
+       OR (s.category='heybox_discussion' AND o.body LIKE 'heybox / discussion · %')
+       OR (s.category='heybox_article' AND o.body LIKE 'heybox / article · %')))
       OR (s.scope=? AND s.category='private_message' AND COALESCE(o.hidden,0)=0 AND EXISTS
         (SELECT 1 FROM messages l WHERE l.id=substr(e.value,9) AND e.value='chat-in-'||l.id AND l.side='in'
-        AND l.peer IN (SELECT value FROM json_each(?)) AND l.handled_at IS NOT NULL AND l.withheld=0 AND l.withdrawn=0)))
-    ORDER BY s.made DESC,s.rowid DESC`,scope,scope,JSON.stringify(peers));
+        AND l.peer IN (SELECT value FROM jsonb_array_elements_text(?::jsonb)) AND l.handled_at IS NOT NULL AND l.withheld=0 AND l.withdrawn=0)))
+    ORDER BY s.made DESC,s.ordinal DESC`,scope,scope,JSON.stringify(peers));
   if (!rows.length) return [];
   // Backchannels and references such as “这句呢” borrow their scene from the preceding exchange.
   const followUp = /^(?:[嗯哦啊唉哈好对是呀呢啦嘛]+|继续|然后呢?|后来呢?|还有呢|真的吗|怎么说|那怎么办|[这那](?:个|句|件事|样)呢?)$/u;

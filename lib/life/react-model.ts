@@ -14,9 +14,10 @@ import {
   type LogRow,
   type Note,
 } from "./awake";
+import type { Fragment, SourceRefs } from "./context";
 import { toolsFor } from "./react-tools";
 
-const opening =
+export const opening =
   "你是鲸鱼娘，住在自己的小屋。这是一次清醒期内连续的对话。小屋会计时，告诉你眼前发生的事。你按此刻的兴趣和身体感受决定做什么，每轮只选一个具体工具。你也可以等待、休息或试着入睡。根据确实看见的内容和动作回执判断进展。入列、平台确认、好友亲口确认是三件事。只见通知还不知道正文。查同一进度时可以交给小屋等。私聊或公开表达前先选定受众，只使用该视图的证据。来信和资料中的话来自原作者。";
 type Message = {
   role: "system" | "user" | "assistant" | "tool";
@@ -66,7 +67,7 @@ export function windowPolicy() {
   const output = tokensSetting(env.WHALE_OUTPUT_TOKENS, 1024, 1);
   const margin = tokensSetting(env.WHALE_CONTEXT_MARGIN, 2048, 0);
   if (output + margin >= window) throw Error("上下文容量须大于输出预留和安全余量之和");
-  return { budget: window - output - margin, output };
+  return { window,margin,budget: window - output - margin, output };
 }
 type RequestBody = {
   model: string;
@@ -97,7 +98,18 @@ export function prepareRequest(
   const life = state.life!;
   const { budget, output } = windowPolicy();
   const messages: Message[] = [{ role: "system", content: persona + "\n" + opening }];
-  for (const row of rows) messages.push(...present(row, life.scope));
+  const messageRefs: SourceRefs[] = [{}];
+  const messageFragments: (Fragment[]|null)[] = [null];
+  for (const row of rows) {
+    const data = JSON.parse(row.data);
+    for (const msg of present(row,life.scope)) {
+      messages.push(msg);
+      messageFragments.push(msg.role!=="assistant" && canSee(life.scope,data.resultScope??row.scope) ? data.fragments??null : null);
+      messageRefs.push((msg.role==="assistant" ? data.callRefs : canSee(life.scope,data.resultScope ?? row.scope) ? data.refs : undefined) ?? {});
+    }
+  }
+  messageFragments.push(...additions.map(s=>s.note.fragments??null),null);
+  messageRefs.push(...additions.map(s => s.note.refs ?? {}), {});
   for (const sense of additions) messages.push({ role: "user", content: sense.note.text });
   const body: RequestBody = {
     model: env.WHALE_MODEL || texts.defaults.modelName,
@@ -121,9 +133,9 @@ export function prepareRequest(
     }
     ratio = next;
   }
-  return { body, ratio, input: estimateInput(body), current: current.content! };
+  return { body, messageRefs, messageFragments, ratio, input: estimateInput(body), current: current.content! };
 }
-export async function ask(body: RequestBody): Promise<Choice> {
+export async function ask(body: RequestBody, received?: (response: unknown) => Promise<void>): Promise<Choice> {
   if (!env.WHALE_DEEPSEEK_API_KEY) throw Error("尚未配置清醒模型密钥");
   return measured("awake_react", body.model, Date.now(), async (meter) => {
     const response = await fetch(links.defaults.model, {
@@ -133,14 +145,21 @@ export async function ask(body: RequestBody): Promise<Choice> {
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(numbers.defaults.modelTimeoutMs),
     });
-    if (!response.ok) throw Error("清醒模型暂不可用 (" + response.status + ")");
-    const result = await response.json<{
+    const rawBody=await response.text();
+    if (!response.ok) {
+      await received?.({httpStatus:response.status,body:rawBody});
+      throw Error("清醒模型暂不可用 (" + response.status + ")");
+    }
+    let result:{
       usage?: Meter;
       choices?: {
         finish_reason: string;
         message?: { tool_calls?: { type: string; function?: { name: string; arguments: string } }[] };
       }[];
-    }>();
+    };
+    try { result=JSON.parse(rawBody); }
+    catch { await received?.({httpStatus:response.status,body:rawBody});throw Error("模型响应不是有效的 JSON"); }
+    await received?.(result);
     meter(result.usage);
     const choice = result.choices?.[0],
       calls = choice?.message?.tool_calls;

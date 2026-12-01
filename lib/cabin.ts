@@ -1,3 +1,4 @@
+import type { Statement } from "../db/connection";
 import { cabinErrors } from "../config/texts/errors.ts";
 import { createHash } from "node:crypto";
 import { one, stmt } from "../db/connection";
@@ -27,7 +28,7 @@ async function apply(
   host: ObjectHost,
   now: number,
   scope: Item["visibility"],
-  writes: D1PreparedStatement[],
+  writes: Statement[],
 ): Promise<unknown> {
   if (cmd.op === "help") return manual(cmd);
   if (cmd.op === "catalog") return catalogPage(cabin, cmd);
@@ -140,7 +141,7 @@ async function apply(
 }
 
 // The caller holds the resident lease. Mutations, host writes, receipt and public revision
-// enter the same fenced SQLite batch. A failed attempt discards its in-memory working copy.
+// enter the same fenced PostgreSQL transaction. A failed attempt discards its in-memory working copy.
 export async function cabinAction(
   state: State,
   raw: unknown,
@@ -149,7 +150,7 @@ export async function cabinAction(
   scope: Item["visibility"],
 ) {
   const cmd = operations.parse(raw),
-    writes: D1PreparedStatement[] = [];
+    writes: Statement[] = [];
   const id = "requestId" in cmd ? cmd.requestId : null;
   const fingerprint = createHash("sha256")
     .update(JSON.stringify(canonical(cmd)))

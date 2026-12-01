@@ -1,3 +1,4 @@
+import type { Statement } from "../../db/connection";
 import type { State } from "../../content/initial";
 import { memory, type Memory } from "../../db/memories";
 
@@ -11,7 +12,7 @@ export const scopeFor = (peer: string) => "chat:" + peer;
 export type Turn = {
   state: State;
   now: number;
-  writes: D1PreparedStatement[];
+  writes: Statement[];
   newMem: Memory[];
 };
 export function remember(

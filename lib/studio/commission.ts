@@ -1,3 +1,4 @@
+import type { Statement } from "../../db/connection";
 import { studioErrors } from "../../config/texts/errors.ts";
 import { siteComponent } from "../../config/prompts/tasks";
 import { z } from "zod";
@@ -12,7 +13,7 @@ import { save } from "./editions";
 
 export async function commissionComponent(
   q: z.infer<typeof studioSchema>, site: Site, now: number,
-  home: (site?: Site) => Promise<PublicHome>, writes: D1PreparedStatement[],
+  home: (site?: Site) => Promise<PublicHome>, writes: Statement[],
 ) {
   if (!q.idea) throw Error(studioErrors.idea);
   if (q.name && !site.components[q.name]) throw Error(studioErrors.missingComponent);
@@ -43,7 +44,7 @@ export async function commissionComponent(
     const today = Date.parse(dayOf(now) + "T00:00:00+08:00");
     const match = await one<{ id: string }>(
       `SELECT id FROM activities WHERE visibility='detail' AND made>=? AND made<?
-      AND json_extract(detail,'$.detail.game.kind')='gomoku' ORDER BY made DESC,rowid DESC LIMIT 1`,
+      AND (detail::jsonb#>>'{detail,game,kind}')='gomoku' ORDER BY made DESC,ordinal DESC LIMIT 1`,
       today - 86400000,
       today,
     );

@@ -1,3 +1,4 @@
+import type { Statement } from "../../db/connection";
 import { createHash } from "node:crypto";
 import { initialSelf, residentId, type State } from "../../content/initial";
 import { all, one, stmt } from "../../db/connection";
@@ -32,14 +33,17 @@ import {
 } from "./life-events";
 import { act } from "./life-actions";
 import { finishReading } from "./books";
-import { ask, prepareRequest, windowPolicy } from "./react-model";
+import { beginAttempt, combineRefs, fence, frame } from "./context";
+import { ask, opening, prepareRequest, windowPolicy } from "./react-model";
+import { cancelSleepReview, perceptionHint } from "./associations";
+import { timeMemory } from "../telemetry";
 import { seal } from "./sleep-archive";
 
 async function open(
   state: State,
   at: number,
   cause: string,
-  writes: D1PreparedStatement[],
+  writes: Statement[],
   wakeMemory?: Evidence,
 ) {
   const life: Awake = {
@@ -59,6 +63,7 @@ async function open(
   const persona = (await currentSetting("persona"))?.value || initialSelf;
   writes.push(
     stmt("INSERT INTO life_sessions(id,opened,persona) VALUES(?,?,?)", life.id, at, persona),
+    frame(life.id,"prompt","body",at,0,0,{system:persona+"\n"+opening}),
     log(life.id, at, "sense", "body", {
       text:
         local(at) +
@@ -70,8 +75,8 @@ async function open(
       memory: wakeMemory,
     }),
   );
-  const cares = await all<{ id: string; scope: string; body: string; due: number | null }>(
-    `SELECT id,scope,body,due FROM memories WHERE kind='promise'
+  const cares = await all<{ content_version:number; id: string; scope: string; body: string; due: number | null }>(
+    `SELECT id,scope,body,due,content_version FROM available_memories WHERE kind='promise'
     AND hidden=0 AND resolved=0 AND (due IS NULL OR due<=?) ORDER BY due IS NULL,abs(due-?),made DESC LIMIT 3`,
     at + 86400000,
     at,
@@ -80,6 +85,7 @@ async function open(
     const who = c.scope.startsWith("chat:") ? c.scope.slice(5) : "自己";
     writes.push(
       log(life.id, at, "sense", "self", {
+        refs: who==="自己" ? {["memory:"+c.id]:c.content_version} : {},
         text:
           "想起和" +
           who +
@@ -92,7 +98,7 @@ async function open(
     );
   }
 }
-function ring(state: State, at: number, writes: D1PreparedStatement[]) {
+function ring(state: State, at: number, writes: Statement[]) {
   const bells = Object.entries(state.alarms ?? {})
     .filter(([, due]) => due <= at)
     .sort((a, b) => a[1] - b[1]);
@@ -100,7 +106,7 @@ function ring(state: State, at: number, writes: D1PreparedStatement[]) {
     delete state.alarms![id];
     writes.push(
       stmt(
-        "INSERT OR IGNORE INTO life_events(id,kind,ref,scope,at) VALUES(?,'alarm',?,'body',?)",
+        "INSERT INTO life_events(id,kind,ref,scope,at) VALUES(?,'alarm',?,'body',?) ON CONFLICT DO NOTHING",
         "alarm/" + id + "/" + due,
         id,
         due,
@@ -174,6 +180,7 @@ async function advancePause(t: Acting) {
   }
   note.memory ??= { kind: "event" };
   t.writes.push(log(t.life.id, t.now, "sense", p.scope, note));
+  if (note.perception && t.life.scope===p.scope) await perceptionHint(t,note,p.scope);
   // A finished passage cannot keep costing attention while the process is offline.
   if (t.now > checkedAt) {
     p.kind = "wait";
@@ -204,11 +211,12 @@ export async function tick(clock: () => number = Date.now) {
   );
   try {
     let { state } = await house(start);
-    const writes: D1PreparedStatement[] = [];
+    const writes: Statement[] = [];
     if (state.cabinVersion !== 1) writes.push(...(await initializeCabin(state)));
     await schedulePromises(start).run();
     const save = async () => {
-      await commit(lock, state, writes.splice(0), true);
+      const committed=commit(lock,state,writes.splice(0),true);
+      await (state.mode==="asleep"?timeMemory("seal",committed):committed);
     };
     if (state.mode === "asleep") {
       const mail = await wakeLetter(state.wakePeer, state.sleepAt, start);
@@ -222,6 +230,8 @@ export async function tick(clock: () => number = Date.now) {
             ? "约好叫醒你的手机铃声响起"
             : "你自然醒来";
       ring(state, due, writes);
+      cancelSleepReview(state.sleepId);
+      writes.push(stmt("UPDATE memory_tasks SET status='ready',token=NULL,lease_until=NULL WHERE sleep_id=? AND kind='associate' AND status='leased'",state.sleepId??null));
       wakeBody(state, due);
       delete state.wakePeer;
       endActivity({ state, now: due, writes });
@@ -255,10 +265,18 @@ export async function tick(clock: () => number = Date.now) {
       await save();
       return stepResult(state, "asleep");
     }
+    const turn = t.life.turns+1;
+    const requestRefs = combineRefs(input.messageRefs);
+    const attempt = await beginAttempt(t.life.id,t.life.scope,start,turn,input.body,input.messageRefs,input.messageFragments,
+      {...windowPolicy(),estimatedInput:input.input});
     let choice;
     try {
-      choice = await ask(input.body);
+      choice = await ask(input.body, async response => {
+        await frame(t.life.id,"response",t.life.scope,clock(),turn,attempt,response,requestRefs).run();
+      });
+      writes.push(fence(requestRefs));
     } catch (error) {
+      writes.push(frame(t.life.id,"error",t.life.scope,clock(),turn,attempt,{error:actionProblem(error)}));
       state.nextAt = clock() + 30000;
       await save();
       throw error;
@@ -294,7 +312,16 @@ export async function tick(clock: () => number = Date.now) {
       resultScope: scope,
       call: "call_" + crypto.randomUUID().replaceAll("-", ""),
     };
-    writes.push(log(t.life.id, t.now, "turn", previousScope, data));
+    const callRefs = requestRefs;
+    const refs = result.refs ?? (scope===previousScope ? callRefs : {});
+    writes.unshift(fence(callRefs), fence(refs));
+    writes.push(log(t.life.id,t.now,"turn",previousScope,{...data,refs,callRefs,turn,attempt}));
+    if (choice.name==="send_qq" && result.status==="queued") {
+      writes.push(stmt(`INSERT INTO outgoing_sources SELECT ?,key,value::int FROM jsonb_each_text(?::jsonb)
+        ON CONFLICT DO NOTHING`,result.ref,JSON.stringify(callRefs)));
+    }
+    const perception=result.perception?result:input.events.filter(e=>e.note.perception && e.scope===scope).at(-1)?.note;
+    if (perception) await perceptionHint(t,perception,previousScope);
     if (!failed) {
       state.lastAction = {
         action: choice.name,
@@ -318,7 +345,7 @@ export async function tick(clock: () => number = Date.now) {
       t.life.queries = [...t.life.queries.slice(-11), sig];
       if (t.life.unchanged >= 2) {
         const water = await one<{ seq: number }>(
-          "SELECT coalesce(max(rowid),0) AS seq FROM life_events WHERE noticed IS NOT NULL",
+          "SELECT coalesce(max(ordinal),0) AS seq FROM life_events WHERE noticed IS NOT NULL",
         );
         t.life.pause = {
           kind: "idle",

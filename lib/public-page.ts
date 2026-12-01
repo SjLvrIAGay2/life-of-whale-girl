@@ -27,8 +27,8 @@ export async function publicHome(previewSite?:import("../content/site").Site): P
   const pins=siteBindings(site);
   const [activities,boundArt,boundPosts]=await Promise.all([
     publicActivities(state,pins.activities),
-    pins.art.length?all<Art>("SELECT id,title,made FROM drawings WHERE scope='public' AND id IN (SELECT value FROM json_each(?))",JSON.stringify(pins.art)):[],
-    pins.posts.length?all<{day:string;body:string;made:number;sources:string}>("SELECT day,body,made,sources FROM daily_posts WHERE day IN (SELECT value FROM json_each(?))",JSON.stringify(pins.posts)):[],
+    pins.art.length?all<Art>("SELECT id,title,made FROM drawings WHERE scope='public' AND id IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))",JSON.stringify(pins.art)):[],
+    pins.posts.length?all<{day:string;body:string;made:number;sources:string}>("SELECT day,body,made,sources FROM daily_posts WHERE day IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))",JSON.stringify(pins.posts)):[],
   ]);
   const current=activities.find(a=>a.id===state.currentActivity && a.until>Date.now());
   const inBed=!!state.inBed && state.bedVisibility!=="hidden" && state.sharing!=="hidden";
@@ -80,13 +80,13 @@ export async function publicPage(params:URLSearchParams, forFeed=false) {
   const allSeries=await all<{id:string;title:string}>("SELECT id,title FROM works WHERE scope='public' AND state<>'hidden' ORDER BY updated DESC");
   home.series=allSeries;
   if(type==="gallery") {
-    home.art=await all<Art>(`SELECT id,title,made FROM drawings d WHERE scope='public' AND instr(title,?)>0 AND strftime('%Y-%m',made/1000,'unixepoch','+8 hours') LIKE ?
+    home.art=await all<Art>(`SELECT id,title,made FROM drawings d WHERE scope='public' AND strpos(title,?)>0 AND to_char(to_timestamp(made/1000.0) AT TIME ZONE 'Asia/Shanghai','YYYY-MM') LIKE ?
       AND (?='' OR EXISTS(SELECT 1 FROM work_steps s JOIN works w ON w.id=s.work WHERE w.id=? AND w.scope='public' AND w.state<>'hidden' AND s.art=d.id)) ORDER BY made DESC,id DESC LIMIT ? OFFSET ?`,query,month+"%",series,series,size+1,offset);
     home.more=home.art.length>size;home.art=home.art.slice(0,size);
   } else {
     const { visibleWorkSteps } = await import("./works");
-    const rows=await all<Omit<PublicPost,"sources"> & {sources:string}>(`SELECT day,made,body,sources FROM daily_posts p WHERE day LIKE ? AND (?='' OR day=?) AND (instr(body,?)>0 OR instr(sources,?)>0)
-      AND (?='' OR EXISTS(SELECT 1 FROM ${visibleWorkSteps} s JOIN works w ON w.id=s.work JOIN json_each(p.evidence) e ON e.value=s.evidence WHERE w.id=? AND w.scope='public' AND w.state<>'hidden'))
+    const rows=await all<Omit<PublicPost,"sources"> & {sources:string}>(`SELECT day,made,body,sources FROM daily_posts p WHERE day LIKE ? AND (?='' OR day=?) AND (strpos(body,?)>0 OR strpos(sources::text,?)>0)
+      AND (?='' OR EXISTS(SELECT 1 FROM ${visibleWorkSteps} s JOIN works w ON w.id=s.work JOIN jsonb_array_elements_text(p.evidence::jsonb) e ON e.value=s.evidence WHERE w.id=? AND w.scope='public' AND w.state<>'hidden'))
       ORDER BY day DESC LIMIT ? OFFSET ?`,month+"%",day,day,query,query,series,series,size+1,offset);
     home.posts=rows.slice(0,size).map(p=>({...p,sources:JSON.parse(p.sources)}));home.more=rows.length>size;
   }

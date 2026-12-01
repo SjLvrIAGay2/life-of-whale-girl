@@ -37,6 +37,9 @@ export async function lifeFixture(t, start = "06:40:00") {
     `
     export { createResidentClock } from "./runtime/resident/clock.mjs";
     export { handleGateway } from "./runtime/resident/qq-gateway.mjs";
+    export { reviewSleeping } from "./lib/life/associations";
+    export { withdrawMessage } from "./lib/memory-control";
+    export { replaySnapshot } from "./lib/life/context";
     export { recycleSleep } from "./lib/life/sleep-archive";
     export { processPainting } from "./lib/life/painting-queue";
     export { qqBridge } from "./app/api/v1/life/qq-bridge";
@@ -49,11 +52,12 @@ export async function lifeFixture(t, start = "06:40:00") {
   `,
   );
   t.mock.timers.enable({ apis: ["Date"], now: time(start) });
-  const calls = [],
+  const calls = [], responses=[],
     actions = [],
     uploads = [],
     posts = [],
     reviews = [];
+  const reviewer = {};
   const qq = {},
     media = {};
   let clock;
@@ -77,13 +81,17 @@ export async function lifeFixture(t, start = "06:40:00") {
     const body = JSON.parse(init.body);
     if (path.endsWith("/chat/completions") && !body.tools) {
       reviews.push(body);
+      if (reviewer.transport) return reviewer.transport(url,init);
+      if (reviewer.reply) return Response.json({choices:[{message:{content:JSON.stringify(await reviewer.reply(body))}}]});
       return Response.json({ choices: [{ message: { content: JSON.stringify({ title: "窗边的蓝花" }) } }] });
     }
     if (path.endsWith("/chat/completions")) {
       calls.push(body);
       assert.ok(actions.length, "unexpected model call " + calls.length);
       const action = actions.shift();
-      return typeof action === "function" ? action(body) : completion(action);
+      const response=typeof action==="function"?await action(body):completion(action);
+      responses.push(await response.clone().text());
+      return response;
     }
     if (body.appId) return Response.json({ access_token: "qq-fixture", expires_in: 7200 });
     if (path.endsWith("/files")) {
@@ -104,16 +112,18 @@ export async function lifeFixture(t, start = "06:40:00") {
       return api;
     },
     get sql() {
-      return api.sqlite;
+      return api.sql;
     },
     get clock() {
       return clock;
     },
     calls,
+    responses,
     actions,
     uploads,
     posts,
     reviews,
+    reviewer,
     qq,
     media,
     set,
@@ -150,13 +160,9 @@ export async function lifeFixture(t, start = "06:40:00") {
       assert.equal(signals, 1);
     },
     state: async () => (await api.house()).state,
-    one: (sql, ...args) => api.sqlite.prepare(sql).get(...args),
-    rows: (sql, ...args) => api.sqlite.prepare(sql).all(...args),
-    log: () =>
-      api.sqlite
-        .prepare("SELECT * FROM life_log ORDER BY seq")
-        .all()
-        .map((r) => ({ ...r, ...JSON.parse(r.data) })),
+    one: (sql,...args) => api.one(sql,...args).then(row => row ?? undefined),
+    rows: (sql,...args) => api.all(sql,...args),
+    log: async () => (await api.all("SELECT * FROM life_log ORDER BY seq")).map(r => ({...r,...JSON.parse(r.data)})),
   };
 }
 
@@ -184,43 +190,43 @@ export async function seedMorning(f) {
       visibility: "detail",
     },
   });
-  f.sql.prepare("UPDATE resident SET state=?").run(JSON.stringify(state));
+  await f.sql.prepare("UPDATE resident SET state=?").run(JSON.stringify(state));
   const sql = f.sql;
-  sql.exec("INSERT INTO life_serial VALUES('R',7)");
+  await sql.exec("INSERT INTO life_serial VALUES('R',7)");
   for (const peer of [lin, other])
-    sql.prepare("INSERT INTO channel_state VALUES(?,'paired')").run("friend/" + peer);
-  sql
+    await sql.prepare("INSERT INTO channel_state VALUES(?,'paired')").run("friend/" + peer);
+  await sql
     .prepare(
       "INSERT INTO life_bookmarks VALUES('B7','public','导演访谈','https://www.bilibili.com/video/BV1aE4M6jEtx','他为什么换掉原来的结尾？',12,NULL,'subtitles')",
     )
     .run();
   const add = sql.prepare("INSERT INTO life_passages VALUES('B7',?,?,?)");
-  add.run(13, "导演提到，最后一幕在剪辑室改了。", 3 * 60000);
-  add.run(14, "他把最后一个镜头留给了窗边的孩子。", 5 * 60000);
-  sql
+  await add.run(13, "导演提到，最后一幕在剪辑室改了。", 3 * 60000);
+  await add.run(14, "他把最后一个镜头留给了窗边的孩子。", 5 * 60000);
+  await sql
     .prepare("INSERT INTO drawings(id,made,scope,title,svg,png) VALUES('A4',?,?,'蓝色灯塔','',?)")
     .run(time("03:00:00"), "chat:" + lin, lighthouse);
-  sql
+  await sql
     .prepare("INSERT INTO drawings(id,made,scope,title,svg) VALUES('A5',?,?,'另一位好友的月亮','<svg/>')")
     .run(time("03:15:00"), "chat:" + other);
   const lastNight = time("00:00:00") - 3600000;
-  sql
+  await sql
     .prepare(
       "INSERT INTO messages(id,peer,made,side,body,handled_at) VALUES('last-night-qq',?,?,'in','灯塔这张要蓝色。',?)",
     )
     .run(lin, lastNight, lastNight);
-  sql
+  await sql
     .prepare(
       "INSERT INTO memories(id,made,scope,kind,body,source,evidence,quote) VALUES('next-reading',?,'self','promise','记得回来查剪辑的原因','B7','[\"B7\"]','下次醒来再看')",
     )
     .run(lastNight);
-  sql
+  await sql
     .prepare(
       `INSERT INTO memories(id,made,scope,kind,body,source,evidence,quote,due)
     VALUES('last-night',?,?,'promise','小林为这张图选了蓝色的灯塔，我答应早上给她。','last-night-qq','["last-night-qq"]','早上',?)`,
     )
     .run(lastNight, "chat:" + lin, time("06:40:00"));
-  sql
+  await sql
     .prepare(
       "INSERT INTO memories(id,made,scope,kind,body,source,evidence) VALUES('another',?,?,'event','另一位好友的私密原话','other-source','[]')",
     )

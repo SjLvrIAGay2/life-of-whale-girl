@@ -57,7 +57,7 @@ export async function manageRemote(alias:string,action:"test"|"revoke"|"pause"|"
   if(!row) throw Error(remoteToolsErrors.notGranted);
   if(action==="revoke") {await stmt("DELETE FROM channel_state WHERE id=?",id).run();return {revoked:true};}
   if(action==="pause" || action==="resume") {
-    await stmt("UPDATE channel_state SET value=json_set(value,'$.paused',json(?)) WHERE id=?",action==="pause"?"true":"false",id).run();
+    await stmt("UPDATE channel_state SET value=jsonb_set(value::jsonb,'{paused}',?::jsonb)::text WHERE id=?",action==="pause"?"true":"false",id).run();
     return {paused:action==="pause"};
   }
   if(action==="run") return {result:await callInstalled(alias,args)};
@@ -151,7 +151,7 @@ export async function callInstalled(alias: string, args: unknown) {
     null,
   );
   if (!result.result || result.result.isError) throw Error(remoteToolsErrors.failed);
-  await stmt("UPDATE channel_state SET value=json_set(value,'$.lastSuccess',?) WHERE id=? AND json_extract(value,'$.url')=? AND json_extract(value,'$.name')=?",
+  await stmt("UPDATE channel_state SET value=jsonb_set(value::jsonb,'{lastSuccess}',to_jsonb(?::bigint))::text WHERE id=? AND (whale_json(value)#>>'{url}')=? AND (whale_json(value)#>>'{name}')=?",
     Date.now(),"mcp/"+alias,tool.url,tool.name).run();
   if (!tool.resultFields.length) return "已调用 " + alias + "，收到执行回执。";
   const content = result.result.structuredContent;

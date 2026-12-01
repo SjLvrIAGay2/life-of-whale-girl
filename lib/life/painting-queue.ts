@@ -3,7 +3,7 @@ import { texts } from "../../config/texts";
 import { drawingReview } from "../../config/prompts/tasks";
 import { numbers } from "../../config/numbers";
 import { residentId } from "../../content/initial";
-import { db, one, stmt } from "../../db/connection";
+import { batch, one, stmt } from "../../db/connection";
 import { house } from "../../db/resident";
 import { think } from "../model";
 import { drawImage } from "../atelier";
@@ -119,7 +119,7 @@ export async function queuePainting(
     if (pending) return { id: pending.id, workId, existing: true };
     baseArt ??= (
       await one<{ art: string }>(
-        "SELECT art FROM work_steps WHERE work=? AND art IS NOT NULL ORDER BY level IS 'reference',made DESC,rowid DESC LIMIT 1",
+        "SELECT art FROM work_steps WHERE work=? AND art IS NOT NULL ORDER BY level IS NOT DISTINCT FROM 'reference',made DESC,ordinal DESC LIMIT 1",
         workId,
       )
     )?.art;
@@ -167,7 +167,7 @@ async function runPainting(now: number) {
     job.id,
     now,
   ).run();
-  if (!claimed.meta.changes) return "busy";
+  if (!claimed.changes) return "busy";
   try {
     const t: Turn = { state: (await house(now)).state, now, writes: [], newMem: [] };
     const base = await one<{ value: string }>(
@@ -177,7 +177,7 @@ async function runPainting(now: number) {
     const art = await paint(t, job.scope, job.idea, job.style, job.work, base?.value);
     // Finishing a job saves an image and puts an event on the desk. Only a separate
     // send_qq decision can put that image in a friend's outbox.
-    await db().batch([
+    await batch([
       stmt(
         `UPDATE resident SET revision=CASE WHEN EXISTS
       (SELECT 1 FROM art_jobs WHERE id=? AND lease=? AND state='running') THEN revision+1 ELSE NULL END WHERE id=?`,
@@ -213,14 +213,14 @@ async function runPainting(now: number) {
     if (status === "failed")
       writes.push(
         stmt(
-          `INSERT OR IGNORE INTO life_events(id,kind,ref,scope,at,detail)
-      SELECT ?,'drawing',id,scope,?,'failed' FROM art_jobs WHERE id=? AND state='failed'`,
+          `INSERT INTO life_events(id,kind,ref,scope,at,detail)
+      SELECT ?,'drawing',id,scope,?,'failed' FROM art_jobs WHERE id=? AND state='failed' ON CONFLICT DO NOTHING`,
           "drawing/" + job.id + "/failed",
           at,
           job.id,
         ),
       );
-    const [saved] = await db().batch(writes);
-    return saved.meta.changes ? status : "cancelled";
+    const [saved] = await batch(writes);
+    return saved.changes ? status : "cancelled";
   }
 }

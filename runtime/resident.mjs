@@ -1,8 +1,13 @@
 import { numbers } from "../config/numbers.ts";
 import { links } from "../config/links.ts";
-import { env, sqlite } from "./bindings.mjs";
-import { residentBackups } from "./recovery.mjs";
+import { env } from "./bindings.mjs";
+import { residentBackups, restoreDrill, changesSince, applyChanges } from "./recovery.mjs";
 import { failureReason } from "../lib/diagnostics";
+import pg from "pg";
+import { readFile } from "node:fs/promises";
+import { closeDatabase, one } from "../db/connection";
+import { replaySnapshot } from "../lib/life/context";
+import { reviewSleeping } from "../lib/life/associations";
 import { readFileSync } from "node:fs";
 import { house } from "../db/resident";
 import { processPainting } from "../lib/life/painting-queue";
@@ -18,27 +23,49 @@ import { createResidentClock } from "./resident/clock.mjs";
 import { handleGateway } from "./resident/qq-gateway.mjs";
 import { createResidentServer } from "./resident/http.mjs";
 
-const beforeMigration = migrateSchema(import.meta.url);
-if (process.argv.includes("--migrate-only")) {
-  await migrateResidentState();
-  sqlite.close();
+await migrateSchema(new URL("./drizzle/",import.meta.url));
+const store=await one("SELECT id::text,position FROM whale_store");
+if(env.WHALE_STORE_ID && env.WHALE_STORE_ID!==store.id) throw Error("主库身份与配置不符");
+const saveBackup=residentBackups(env.WHALE_DATABASE_URL);
+const [command,arg,...extras]=process.argv.slice(2);
+if(command) {
+  try {
+    let result;
+    if(command==="--migrate-only") {
+      await migrateResidentState();
+      result=await one("SELECT id::text AS store,position FROM whale_store");
+    }
+    else if(command==="--import") {
+      const chunks=[];
+      if(!arg) for await(const chunk of process.stdin) chunks.push(chunk);
+      result=await importSave(JSON.parse(arg?await readFile(arg,"utf8"):Buffer.concat(chunks).toString("utf8")));
+      await migrateResidentState();
+    } else if(command==="--backup") result=await saveBackup(true);
+    else if(command==="--changes-since") result=await changesSince(Number(arg));
+    else if(command==="--restore-drill") {
+      const deltas=await Promise.all(extras.map(async path=>JSON.parse(await readFile(path,"utf8"))));
+      result=await restoreDrill(arg,env.WHALE_DATABASE_URL,deltas);
+    }
+    else if(command==="--apply-changes") {
+      const client=new pg.Client(env.WHALE_DATABASE_URL);await client.connect();
+      try {await applyChanges(client,JSON.parse(await readFile(arg,"utf8")));result={restored:true};}finally{await client.end();}
+    } else if(command==="--replay") result=await replaySnapshot(arg,extras[0]??null);
+    else throw Error("未知常驻端命令");
+    console.log(JSON.stringify(result));
+  } finally {await closeDatabase();}
   process.exit(0);
 }
-if (process.argv.includes("--import")) {
-  await importSave(beforeMigration);
-  sqlite.close();
-  process.exit(0);
-}
+await saveBackup.verify();
 await house();
 await migrateCabin();
 const site = env.WHALE_ORIGIN;
 if (new URL(site).protocol !== "https:")
   throw Error("A HTTPS origin is required");
 const mirrorPrivate = readFileSync(env.WHALE_MIRROR_PRIVATE);
-const saveBackup = residentBackups(sqlite, env.WHALE_DB);
+
 
 async function backupResident(force=false) {
-  try {const saved=await saveBackup(force); if(saved) await healthRecord("backup",{status:"ok",...saved});}
+  try {const saved=await saveBackup(force); if(saved) await healthRecord("backup",{status:"ok",position:saved.position,time:saved.time}); return saved;}
   catch(error){await healthRecord("backup",{status:"error",detail:failureReason(error)});throw error;}
 }
 
@@ -56,6 +83,7 @@ void mirror();
 void runQQ(payload => handleGateway(payload, after), qqController.signal).catch(() => {});
 async function memoryPass() {
   await recycleSleep();
+  await reviewSleeping();
   await indexMemories();
 }
 const indexTimer=setInterval(()=>void memoryPass().catch(error=>reportFailure("memory_index",error)),15000);

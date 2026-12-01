@@ -29,7 +29,7 @@ async function quotedMessages(lines: ChatLine[]) {
     // An index is meaningful only within its QQ conversation, even for linked accounts.
     const keys = references.map(line => [line.id, line.peer, line.quoted_ref]);
     const rows = await all<ChatLine & { quoting: string }>(
-      `WITH refs AS (SELECT value ->> 0 AS quoting, value ->> 1 AS peer, value ->> 2 AS ref FROM json_each(?))
+      `WITH refs AS (SELECT value ->> 0 AS quoting, value ->> 1 AS peer, value ->> 2 AS ref FROM jsonb_array_elements(?::jsonb))
        SELECT refs.quoting,m.* FROM refs JOIN messages m ON m.peer=refs.peer
        AND (m.qq_index=refs.ref OR (m.side='in' AND m.id='qq:'||refs.ref))
        WHERE m.id<>refs.quoting AND (m.withheld=1 OR ${deliveredChatLine})`, JSON.stringify(keys),
@@ -81,13 +81,13 @@ async function messageTimings(lines:ChatLine[],state:State,now:number) {
     all<{id:string;value:string|null}>(`SELECT m.id,COALESCE(receipt.value,interaction.value) AS value
       FROM messages m LEFT JOIN channel_state receipt ON receipt.id='message-receipt/'||m.id
       LEFT JOIN channel_state interaction ON interaction.id='interaction/'||m.id
-      WHERE m.id IN (SELECT value FROM json_each(?))`,JSON.stringify(incoming.map(line=>line.id))),
+      WHERE m.id IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))`,JSON.stringify(incoming.map(line=>line.id))),
     // A completed interval is evidence even when the message predates the recent-sleep window.
     all<SleepInterval>(`SELECT a.made,a.until,
       (SELECT category FROM memories WHERE scope='public' AND kind='event' AND hidden=0 AND made=a.until
-        AND category IN ('natural_wake','alarm_wake') AND a.visibility='detail' AND ? LIMIT 1) AS wakeCause
+        AND category IN ('natural_wake','alarm_wake') AND a.visibility='detail' AND ? LIMIT 1) AS "wakeCause"
       FROM activities a WHERE a.made<=? AND a.until>? AND a.until<=?
-      AND json_extract(a.detail,'$.detail.kind')='sleep'`, (state.sharing??"detail")==="detail"?1:0,
+      AND (a.detail::jsonb#>>'{detail,kind}')='sleep'`, (state.sharing??"detail")==="detail"?1:0,
       Math.max(...incoming.map(line=>line.made)),Math.min(...incoming.map(line=>line.made)),now),
   ]);
   if(state.sleepAt>0 && state.sleepAt<=now) {
@@ -101,9 +101,9 @@ async function messageTimings(lines:ChatLine[],state:State,now:number) {
 
 export async function chatContext(peers: string[], inbox: ChatLine[],state:State,now:number) {
   const rows = await all<ChatLine>(
-    `SELECT m.* FROM messages m WHERE m.withheld=0 AND m.peer IN (SELECT value FROM json_each(?))
+    `SELECT m.* FROM messages m WHERE m.withheld=0 AND m.peer IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))
      AND (m.side='out' OR m.handled_at IS NOT NULL) AND ${deliveredChatLine}
-     ORDER BY CASE WHEN m.side='in' THEN m.handled_at ELSE m.made END DESC,m.made DESC,m.rowid DESC LIMIT 129`, JSON.stringify(peers),
+     ORDER BY CASE WHEN m.side='in' THEN m.handled_at ELSE m.made END DESC,m.made DESC,m.ordinal DESC LIMIT 129`, JSON.stringify(peers),
   );
   const rowsBeforeWindow = rows.length === 129 ? rows.pop() : undefined;
   const turns: ChatLine[][] = [];

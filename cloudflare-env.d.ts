@@ -3,7 +3,8 @@ declare namespace Cloudflare {
     WHALE_SELF_HOSTED?: string;
     WHALE_ORIGIN?: string;
     WHALE_MOVED_ORIGIN?: string;
-    DB?: D1Database;
+    WHALE_DATABASE_URL?: string;
+    WHALE_EMBED_DIR?: string;
     WHALE_EDITOR_TOKEN?: string;
     WHALE_CLOCK_KEY?: string;
     WHALE_DEEPSEEK_API_KEY?: string;

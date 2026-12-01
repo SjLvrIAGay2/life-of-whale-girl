@@ -122,7 +122,7 @@ export async function readWithDesk(
     return old.observation;
   const data: Job = { created: now, request: input, overrides };
   await stmt(
-    "INSERT INTO channel_state VALUES(?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value WHERE json_extract(channel_state.value,'$.created')<?",
+    "INSERT INTO channel_state VALUES(?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value WHERE (whale_json(channel_state.value)#>>'{created}')::bigint<?",
     id,
     JSON.stringify(data),
     now - 120000,
@@ -147,16 +147,16 @@ export async function readWithDesk(
 export async function nextReads() {
   const now = Date.now();
   await stmt(
-    "INSERT OR REPLACE INTO channel_state VALUES('desk-health',?)",
+    "INSERT INTO channel_state VALUES('desk-health',?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
     String(now),
   ).run();
   const jobs = await all<{ id: string; value: string }>(
-    "SELECT id,value FROM channel_state WHERE id LIKE 'desk-read/%' AND json_extract(value,'$.done') IS NULL AND json_extract(value,'$.created')>? ORDER BY json_extract(value,'$.created') LIMIT 3",
+    "SELECT id,value FROM channel_state WHERE id LIKE 'desk-read/%' AND (whale_json(value)#>>'{done}') IS NULL AND (whale_json(value)#>>'{created}')::bigint>? ORDER BY (whale_json(value)#>>'{created}')::bigint LIMIT 3",
     now - 120000,
   );
   if (!jobs.length && Math.random() < 0.02)
     await stmt(
-      "DELETE FROM channel_state WHERE id LIKE 'desk-read/%' AND json_extract(value,'$.created')<?",
+      "DELETE FROM channel_state WHERE id LIKE 'desk-read/%' AND (whale_json(value)#>>'{created}')::bigint<?",
       now - 3600000,
     ).run();
   return jobs.map((j) => ({

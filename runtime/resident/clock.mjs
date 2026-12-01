@@ -30,7 +30,7 @@ export function createResidentClock({ mirror, backupResident, isClosed, timers =
     const outcome = await tick();
     void deliverInBackground();
     await stmt(
-      "INSERT OR REPLACE INTO channel_state VALUES('clock-health',?)",
+      "INSERT INTO channel_state VALUES('clock-health',?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
       JSON.stringify({ time: Date.now(), status: outcome.status, host: "mac" }),
     ).run();
     if (["acted", "asleep"].includes(outcome.status)) {

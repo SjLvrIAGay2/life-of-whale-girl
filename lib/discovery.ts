@@ -1,3 +1,4 @@
+import type { Statement } from "../db/connection";
 import { numbers } from "../config/numbers";
 import type { Overrides } from "../config/options";
 import { one, stmt } from "../db/connection";
@@ -79,7 +80,7 @@ async function displayTitles(source:Source, now:number, n:typeof numbers.default
     }
     feed.checked=now;
     feed.choices=n.discoveryChoices;
-    await stmt("INSERT OR REPLACE INTO channel_state(id,value) VALUES(?,?)",key,JSON.stringify(feed)).run();
+    await stmt("INSERT INTO channel_state(id,value) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",key,JSON.stringify(feed)).run();
   }
   if (!feed.items.length || now<feed.fetched || now-feed.fetched>n.discoveryMaxAgeHours*hour) return [];
   return pickTitles(available, interests, n.discoveryChoices).map(item => ({
@@ -87,7 +88,7 @@ async function displayTitles(source:Source, now:number, n:typeof numbers.default
   }));
 }
 
-export async function changeTitles(target:{source:Source;id?:string}, shown:DeskTitle[], writes:D1PreparedStatement[], overrides?:Overrides) {
+export async function changeTitles(target:{source:Source;id?:string}, shown:DeskTitle[], writes:Statement[], overrides?:Overrides) {
   const key="discovery/"+target.source;
   const saved=await one<{value:string}>("SELECT value FROM channel_state WHERE id=?",key);
   if (!saved) return false;

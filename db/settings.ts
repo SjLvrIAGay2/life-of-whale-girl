@@ -10,7 +10,7 @@ export type Setting = {
 
 export async function currentSetting(name: string) {
   return one<Setting>(
-    "SELECT * FROM agent_versions WHERE name=? ORDER BY made DESC,rowid DESC LIMIT 1",
+    "SELECT * FROM agent_versions WHERE name=? ORDER BY made DESC,ordinal DESC LIMIT 1",
     name,
   );
 }

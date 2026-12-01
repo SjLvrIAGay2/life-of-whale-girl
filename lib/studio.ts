@@ -1,3 +1,4 @@
+import type { Statement } from "../db/connection";
 import { routes } from "../config/routes.ts";
 import { studioErrors } from "../config/texts/errors.ts";
 import { createHash } from "node:crypto";
@@ -20,7 +21,7 @@ function location(blocks: Block[], id: string): { list: Block[]; index: number }
 }
 export async function editSite(raw: unknown, now: number, home: (site?: Site) => Promise<PublicHome>, audience: "resident" | "operator" = "operator") {
   const q = studioSchema.parse(raw),
-    writes: D1PreparedStatement[] = [];
+    writes: Statement[] = [];
   let site = await draftSite();
   const fingerprint = createHash("sha256").update(JSON.stringify(site)).digest("hex");
   if (q.base && q.base !== fingerprint) throw Error(studioErrors.staleDraft);
@@ -38,7 +39,7 @@ export async function editSite(raw: unknown, now: number, home: (site?: Site) =>
         state.sharing === "hidden"
           ? []
           : await all<{ id: string; made: number; kind: string }>(
-              "SELECT id,made,json_extract(detail,'$.detail.kind') AS kind FROM activities WHERE visibility<>'hidden' AND made>=? AND made<? ORDER BY made DESC,rowid DESC LIMIT 60",
+              "SELECT id,made,(detail::jsonb#>>'{detail,kind}') AS kind FROM activities WHERE visibility<>'hidden' AND made>=? AND made<? ORDER BY made DESC,ordinal DESC LIMIT 60",
               start,
               end,
             );
@@ -65,7 +66,7 @@ export async function editSite(raw: unknown, now: number, home: (site?: Site) =>
           : { site }),
         live,
         versions: await all(
-          "SELECT id,parent,made FROM site_editions ORDER BY made DESC,rowid DESC LIMIT 30",
+          "SELECT id,parent,made FROM site_editions ORDER BY made DESC,ordinal DESC LIMIT 30",
         ),
       };
       break;

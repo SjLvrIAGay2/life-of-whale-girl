@@ -1,3 +1,4 @@
+import type { SourceRefs, Fragment } from "./context";
 import { env } from "cloudflare:workers";
 import { numbers } from "../../config/numbers";
 import { hourOf, type State } from "../../content/initial";
@@ -38,7 +39,7 @@ export type Evidence = {
   category?: string;
   learn?: boolean;
 };
-export type Note = { text: string; memory?: Evidence; atHome?: boolean };
+export type Note = { text: string; memory?: Evidence; atHome?: boolean; refs?: SourceRefs; fragments?: Fragment[]; callRefs?: SourceRefs; turn?: number; attempt?: number; perception?: boolean; perceivedText?:string; hintTarget?:string };
 export type Choice = { name: string; args: Record<string, unknown> };
 export type Receipt = Note & {
   scope?: string;

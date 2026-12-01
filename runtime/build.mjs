@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { mkdir, readFile, readdir, copyFile, cp } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, copyFile, cp } from "node:fs/promises";
 import path from "node:path";
 const dst = "outputs/self-hosted";
 await mkdir(dst + "/server/static", { recursive: true });
@@ -83,7 +83,11 @@ await mkdir(dst + "/mac/config/operator", { recursive: true });
 await copyFile("config/operator/embedding.json", dst + "/mac/config/operator/embedding.json");
 await copyFile("runtime/embed.py", dst + "/mac/embed.py");
 await copyFile("runtime/mac-credentials.mjs", dst + "/mac/mac-credentials.mjs");
-for (const n of (await readdir("drizzle")).filter(n=>/^\d{4}_.*\.sql$/.test(n)).sort())
+// Rebuilding into a previous distribution must ship exactly the current migration history.
+const migrations=(await readdir("drizzle")).filter(n=>/^\d{4}_.*\.sql$/.test(n)).sort();
+for(const n of await readdir(dst+"/mac/drizzle"))
+  if(/^\d{4}_.*\.sql$/.test(n) && !migrations.includes(n)) await rm(dst+"/mac/drizzle/"+n);
+for (const n of migrations)
   await copyFile("drizzle/" + n, dst + "/mac/drizzle/" + n);
 await cp("node_modules/silk-wasm", dst + "/mac/node_modules/silk-wasm", { recursive: true });
 console.log("Built separate website and Mac resident");

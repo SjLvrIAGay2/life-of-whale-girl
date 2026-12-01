@@ -9,7 +9,7 @@ type Event = {
   scope: string;
   at: number;
   detail: string;
-  sender: string | null;
+  sender: string | null; version:number;
 };
 const events = ` FROM life_events e LEFT JOIN channel_state c ON c.id='name/'||substr(e.scope,6)
   WHERE (e.kind<>'mail' OR EXISTS(SELECT 1 FROM messages m
@@ -17,7 +17,7 @@ const events = ` FROM life_events e LEFT JOIN channel_state c ON c.id='name/'||s
     AND (e.scope NOT LIKE 'chat:%' OR EXISTS(SELECT 1 FROM channel_state f WHERE f.id='friend/'||substr(e.scope,6)))`;
 const unread =
   " AND (e.kind<>'mail' OR EXISTS(SELECT 1 FROM messages m WHERE m.id=e.ref AND m.handled_at IS NULL))";
-const select = "SELECT e.*,c.value AS sender" + events;
+const select = "SELECT e.*,c.value AS sender,(SELECT version FROM sources WHERE id='event:'||e.id) AS version" + events;
 export const deliveryWords: Record<string, string> = {
   sent: "QQ 平台已确认送达",
   unknown: "平台结果待核实",
@@ -60,7 +60,7 @@ export async function pendingSenses(state: State, at: number) {
       ` AND e.at<=? AND e.noticed IS NULL ${unread}
     AND (e.scope IN ('body','public',?) OR (?='self' AND e.kind IN ('mail','delivery','promise','drawing')))
     AND (e.kind<>'drawing' OR ?='desk')
-    ORDER BY e.at,e.rowid LIMIT 12`,
+    ORDER BY e.at,e.ordinal LIMIT 12`,
     at,
     scope,
     scope,
@@ -70,6 +70,8 @@ export async function pendingSenses(state: State, at: number) {
     id: e.id,
     scope: e.scope,
     note: {
+      perception:e.kind!=="mail",
+      refs:{["event:"+e.id]:e.version},
       text: local(at) + " 看见：" + description(e),
       memory: { kind: "event", source: e.id, id: "perception/" + e.id },
       atHome: ["mail", "delivery", "promise", "drawing"].includes(e.kind),
@@ -86,7 +88,7 @@ export async function inbox(t: Acting, page: number) {
   const rows = await all<Event>(
     select +
       unread +
-      " AND e.kind='mail' AND (e.scope=? OR ?='self') ORDER BY e.at DESC,e.rowid DESC LIMIT 8 OFFSET ?",
+      " AND e.kind='mail' AND (e.scope=? OR ?='self') ORDER BY e.at DESC,e.ordinal DESC LIMIT 8 OFFSET ?",
     scope,
     scope,
     (page - 1) * 8,
@@ -104,7 +106,7 @@ export async function matchPause(p: Pause, now: number, place: State["place"]) {
       events +
       ` AND e.at<=? AND (
     (e.kind=? AND e.ref=?) OR (e.kind='mail' AND e.scope=? AND e.noticed IS NULL ${unread})
-    OR (?='idle' AND e.rowid>? AND e.noticed IS NULL ${unread} AND (e.kind<>'drawing' OR ?='desk')))
+    OR (?='idle' AND e.ordinal>? AND e.noticed IS NULL ${unread} AND (e.kind<>'drawing' OR ?='desk')))
     AND (e.scope IN ('public','body',?) OR (?='self' AND e.kind IN ('delivery','mail','promise','drawing')))
     ORDER BY e.at LIMIT 1`,
     now,
@@ -136,9 +138,9 @@ export async function wakeLetter(peer: string | undefined, since: number, now: n
 }
 export function schedulePromises(at: number) {
   return stmt(
-    `INSERT OR IGNORE INTO life_events(id,kind,ref,scope,at,detail)
+    `INSERT INTO life_events(id,kind,ref,scope,at,detail)
     SELECT 'promise/'||id||'/'||due,'promise',id,scope,due,'约定 '||id||' 到了回看的时间。'
-    FROM memories WHERE kind='promise' AND resolved=0 AND hidden=0 AND due<=?`,
+    FROM memories WHERE kind='promise' AND resolved=0 AND hidden=0 AND due<=? ON CONFLICT DO NOTHING`,
     at,
   );
 }

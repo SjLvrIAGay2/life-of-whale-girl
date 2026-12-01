@@ -1,3 +1,4 @@
+import type { Statement } from "../db/connection";
 import { cabinErrors } from "../config/texts/errors.ts";
 import { one, stmt } from "../db/connection";
 import { saveVersion, type Setting } from "../db/settings";
@@ -12,7 +13,7 @@ const versionName = (item: Item, action: string) => "cabin/" + encodeURIComponen
 
 export async function editObjectAction(
   cabin: Cabin, item: Item, cmd: Extract<Command, { op: "preview" | "activate" | "rollback" }>,
-  host: ObjectHost, now: number, writes: D1PreparedStatement[],
+  host: ObjectHost, now: number, writes: Statement[],
 ) {
   switch (cmd.op) {
     case "preview": {

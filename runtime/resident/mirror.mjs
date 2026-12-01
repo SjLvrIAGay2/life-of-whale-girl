@@ -12,8 +12,8 @@ async function publicSnapshot(cursors) {
   const {state}=await house();
   const pageSize=96;
   const [home,posts,art,history,series,archive]=await Promise.all([publicHome(),
-    all("SELECT rowid AS position,day,body,made,sources,evidence FROM daily_posts WHERE rowid>? ORDER BY rowid LIMIT ?",base.posts,pageSize+1),
-    all("SELECT rowid AS position,id,made,title FROM drawings WHERE scope='public' AND rowid>? ORDER BY rowid LIMIT ?",base.art,pageSize+1),
+    all("SELECT ordinal AS position,day,body,made,sources,evidence FROM daily_posts WHERE ordinal>? ORDER BY ordinal LIMIT ?",base.posts,pageSize+1),
+    all("SELECT ordinal AS position,id,made,title FROM drawings WHERE scope='public' AND ordinal>? ORDER BY ordinal LIMIT ?",base.art,pageSize+1),
     all(`SELECT s.* FROM ${visibleWorkSteps} s JOIN works w ON w.id=s.work WHERE w.scope='public' AND w.state<>'hidden' AND s.position>? ORDER BY s.position LIMIT ?`,base.history,pageSize+1),
     all("SELECT id,title FROM works WHERE scope='public' AND state<>'hidden' ORDER BY updated DESC"),
     activityArchive(state,base.activities??0,48),

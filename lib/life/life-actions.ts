@@ -8,7 +8,8 @@ import { arrange } from "../cabin-furniture";
 import { prepareWorkEdit } from "../works";
 import { setAlarm } from "../sleep";
 import { queuePainting } from "./painting-queue";
-import { recall } from "./memory-recall";
+import { fragments } from "./context";
+import { recall, recallScopes } from "./memory-recall";
 import { catalog, available, type ToolName } from "./react-tools";
 import {
   drowsiness,
@@ -90,8 +91,13 @@ async function openLetter(t: Acting, id: string, page: number): Promise<Receipt>
     sender: string | null;
     image_count: number;
     quoted_text: string | null;
+    version: number; quoted_id: string | null; quoted_version: number | null;
   }>(
-    `SELECT m.*,c.value AS sender FROM messages m LEFT JOIN channel_state c ON c.id='name/'||m.peer
+    `SELECT m.*,s.version,q.id AS quoted_id,qs.version AS quoted_version,c.value AS sender FROM messages m
+     JOIN sources s ON s.id='message:'||m.id
+     LEFT JOIN LATERAL (SELECT id FROM messages x WHERE x.peer=m.peer AND (x.qq_index=m.quoted_ref OR x.id IN (m.quoted_ref,'qq:'||m.quoted_ref))
+       AND x.withheld=0 ORDER BY x.ordinal LIMIT 1) q ON true
+     LEFT JOIN sources qs ON qs.id='message:'||q.id LEFT JOIN channel_state c ON c.id='name/'||m.peer
      WHERE m.id=? AND side='in' AND withdrawn=0 AND withheld=0 AND EXISTS(SELECT 1 FROM channel_state WHERE id='friend/'||m.peer)
        AND (?='self' OR 'chat:'||peer=?) AND EXISTS(SELECT 1 FROM life_events WHERE kind='mail' AND ref=m.id AND noticed IS NOT NULL)`,
     "qq:" + publicMailId(id),
@@ -107,6 +113,8 @@ async function openLetter(t: Acting, id: string, page: number): Promise<Receipt>
     (m.image_count ? "\n附图 " + m.image_count + " 张。" : "");
   const characters = Array.from(full);
   const excerpt = characters.slice((page - 1) * 720, page * 720).join("");
+  const memoryId="chat-in-"+m.id+(page===1?"":"/"+page);
+  const firstRead=!await one("SELECT 1 FROM memories WHERE id=?",memoryId);
   return {
     text:
       "QQ " +
@@ -119,10 +127,12 @@ async function openLetter(t: Acting, id: string, page: number): Promise<Receipt>
       excerpt +
       "”" +
       (characters.length > page * 720 ? "（可翻到下一页）" : ""),
+    refs: {["message:"+m.id]:m.version,...(m.quoted_id ? {["message:"+m.quoted_id]:m.quoted_version!} : {})},
+    perception:firstRead, perceivedText:excerpt,
     ref: publicMailId(m.id),
     scope: t.life.scope,
     query: true,
-    memory: { kind: "conversation", id: "chat-in-" + m.id + (page === 1 ? "" : "/" + page), source: m.id },
+    memory: { kind: "conversation", id:memoryId, source: m.id },
   };
 }
 async function sendQQ(t: Acting, a: z.infer<typeof catalog.send_qq.schema>): Promise<Receipt> {
@@ -146,9 +156,9 @@ async function sendQQ(t: Acting, a: z.infer<typeof catalog.send_qq.schema>): Pro
     throw Error("找不到当前好友已打开的这封信");
   const prior = await one<{ id: string; state: string }>(
     `SELECT m.id,coalesce(d.state,'queued') AS state FROM messages m
-    LEFT JOIN deliveries d ON d.id=m.id WHERE m.side='out' AND peer=? AND art IS ? AND reply_to IS ?
+    LEFT JOIN deliveries d ON d.id=m.id WHERE m.side='out' AND peer=? AND art IS NOT DISTINCT FROM ? AND reply_to IS NOT DISTINCT FROM ?
     AND (m.body=? OR m.art IS NOT NULL) AND (d.state IS NULL OR d.state IN ('preparing','sending','unknown','retry') OR m.reply_to IS NOT NULL OR (m.art IS NOT NULL AND d.state='sent'))
-    ORDER BY m.rowid DESC LIMIT 1`,
+    ORDER BY m.ordinal DESC LIMIT 1`,
     peer,
     a.art ?? null,
     reply,
@@ -199,7 +209,7 @@ async function works(t: Acting, page: number): Promise<Receipt> {
     scope = t.life.scope;
   const [art, work, jobs] = await Promise.all([
     all<{ id: string; title: string }>(
-      "SELECT id,title FROM drawings WHERE scope IN ('public',?) ORDER BY made DESC,rowid DESC LIMIT 6 OFFSET ?",
+      "SELECT id,title FROM drawings WHERE scope IN ('public',?) ORDER BY made DESC,ordinal DESC LIMIT 6 OFFSET ?",
       scope,
       offset,
     ),
@@ -308,42 +318,40 @@ const handlers: Handlers = {
     return { text: "你现在可以使用 " + t.life.scope + " 范围里的记录。" + choices, scope: t.life.scope, query: true };
   },
   async chat_history(t, a) {
-    const rows = await all<{ id: string; made: number; side: string; body: string }>(
-      `SELECT m.id,m.made,m.side,m.body FROM messages m
-      LEFT JOIN deliveries d ON d.id=m.id WHERE m.peer=? AND m.withheld=0 AND m.withdrawn=0
-      AND ((m.side='in' AND m.handled_at IS NOT NULL) OR (m.side='out' AND d.state='sent'))
-      ORDER BY m.made DESC,m.rowid DESC LIMIT 5 OFFSET ?`,
-      peerOf(t.life.scope),
+    const rows = await all<{ id: string; made: number; side: string; body: string; version:number }>(
+      `SELECT m.id,m.made,m.side,CASE WHEN m.side='out' THEN m.body ELSE coalesce(opened.excerpt,historical.body) END AS body,s.version
+      FROM messages m JOIN sources s ON s.id='message:'||m.id
+      LEFT JOIN LATERAL (SELECT coalesce(l.data->>'perceivedText',l.data->>'text') AS excerpt FROM life_log l
+        WHERE l.data->>'name'='open_letter' AND l.data#>>'{memory,source}'=m.id AND l.data->'redacted' IS NULL
+        ORDER BY l.seq DESC LIMIT 1) opened ON m.side='in'
+      LEFT JOIN available_memories historical ON historical.id='chat-in-'||m.id AND historical.kind='conversation'
+        AND scope_allows('chat:'||m.peer,historical.scope)
+      LEFT JOIN deliveries d ON d.id=m.id WHERE ('chat:'||m.peer)=ANY(?::text[]) AND m.withheld=0 AND m.withdrawn=0
+      AND ((m.side='in' AND m.handled_at IS NOT NULL AND coalesce(opened.excerpt,historical.body) IS NOT NULL) OR (m.side='out' AND d.state='sent'))
+      ORDER BY m.made DESC,m.ordinal DESC LIMIT 5 OFFSET ?`,
+      await recallScopes([t.life.scope]),
       ((a.page ?? 1) - 1) * 5,
     );
     return {
-      text:
-        rows
-          .reverse()
-          .map(
-            (m) =>
-              local(m.made) +
-              " · " +
-              (m.side === "in" ? peerOf(t.life.scope) : "鲸鱼娘") +
-              "〔" +
-              publicMailId(m.id) +
-              "〕" +
-              m.body.slice(0, 320),
-          )
-          .join("\n") || "这里还没有已读的谈话。",
+      ...fragments(rows.reverse().map(m => ({
+        text:local(m.made)+" · "+(m.side==="in"?peerOf(t.life.scope):"鲸鱼娘")+"〔"+publicMailId(m.id)+"〕"+m.body.slice(0,320),
+        refs:{["message:"+m.id]:m.version},
+      })), "这里还没有已读的谈话。"),
       query: true,
     };
   },
   async read_memory(t, a) {
-    const m = await one<{ body: string; source: string; made: number }>(
-      "SELECT body,source,made FROM memories WHERE scope IN ('public',?) AND id=? AND hidden=0 AND (expires IS NULL OR expires>?)",
-      t.life.scope,
+    const m = await one<{ body: string; source: string; made: number; content_version:number }>(
+      `SELECT body,source,made,content_version FROM available_memories WHERE scope=ANY(?::text[]) AND id=? AND hidden=0
+        AND kind NOT IN ('profile','habit_sample','source_quote') AND (kind NOT IN ('promise','followup','occasion') OR resolved=0) AND (expires IS NULL OR expires>?)`,
+      await recallScopes(["public",t.life.scope]),
       a.id,
       t.now,
     );
     if (!m) throw Error("当前视图没有这条记忆");
     const page = a.page ?? 1;
     return {
+      refs:{["memory:"+a.id]:m.content_version},
       text:
         local(m.made) +
         "〔来源 " +
@@ -366,35 +374,23 @@ const handlers: Handlers = {
       Math.min(48, page * 4),
     );
     return {
-      text:
-        rows
-          .slice((page - 1) * 4, page * 4)
-          .map(
-            (m) =>
-              local(m.made) +
-              " · " +
-              m.id +
-              " " +
-              m.body.slice(0, 320) +
-              "〔来源 " +
-              (m.source || m.id) +
-              "〕",
-          )
-          .join("\n") || "这页没找到相关的回忆。",
+      ...fragments(rows.slice((page-1)*4,page*4).map(m => ({
+        text:local((/看到|读到|打开/.test(a.cue)?m.observed_at:m.occurred_at)?.getTime()??m.made)+
+          " · "+(m.kind==="historical"?"当时的记录 · ":"")+(m.time_basis==="received"?"收信 · ":m.time_basis==="platform"?"发信 · ":"")+m.id+" "+m.body.slice(0,320)+"〔来源 "+(m.source||m.id)+"〕",
+        refs:{["memory:"+m.id]:m.content_version!},
+      })), "这页没找到相关的回忆。"),
       query: true,
     };
   },
   async promises(t, a) {
-    const rows = await all<{ id: string; body: string; quote: string }>(
-      `SELECT id,body,quote FROM memories WHERE scope=? AND kind='promise'
+    const rows = await all<{ id: string; body: string; quote: string; content_version:number }>(
+      `SELECT id,body,quote,content_version FROM recallable_memories WHERE scope=ANY(?::text[]) AND kind='promise'
       AND resolved=0 AND hidden=0 ORDER BY due,made LIMIT 8 OFFSET ?`,
-      t.life.scope,
+      await recallScopes([t.life.scope]),
       ((a.page ?? 1) - 1) * 8,
     );
     return {
-      text:
-        rows.map((m) => m.id + " " + m.body + " · " + (m.quote ?? "有机会再看")).join("\n") ||
-        "暂时没有未了的约定。",
+      ...fragments(rows.map(m=>({text:m.id+" "+m.body+" · "+(m.quote??"有机会再看"),refs:{["memory:"+m.id]:m.content_version}})),"暂时没有未了的约定。"),
       query: true,
     };
   },
@@ -405,7 +401,7 @@ const handlers: Handlers = {
       peer &&
       !(await one(
         `SELECT 1 FROM messages m JOIN deliveries d ON d.id=m.id WHERE m.id=? AND peer=?
-      AND side='out' AND d.state='sent' AND instr(m.body,?)>0`,
+      AND side='out' AND d.state='sent' AND strpos(m.body,?)>0`,
         a.outgoing ?? "",
         peer,
         a.text,

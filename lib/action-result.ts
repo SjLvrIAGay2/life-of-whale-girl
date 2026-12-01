@@ -1,3 +1,4 @@
+import type { Statement } from "../db/connection";
 import { createHash } from "node:crypto";
 import type { ActionReceipt, State } from "../content/initial";
 import { readingOutcome, sourceNames, type Experience, type Reading } from "../content/activity";
@@ -47,7 +48,7 @@ export function chatOutcome(status: string, batch?: string, incoming = false): O
 export function readingBookmark(q: ReadRequest, observation: Observation, made?: number, work?: string) {
   const {source, action, id, query, root, page, offset, cursor} = q;
   const key = createHash("sha256").update(JSON.stringify([source, action, id, query, root, work])).digest("hex");
-  return stmt("INSERT OR REPLACE INTO channel_state VALUES(?,?)", "reading-progress/" + key, JSON.stringify({
+  return stmt("INSERT INTO channel_state VALUES(?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value", "reading-progress/" + key, JSON.stringify({
     source, action, id, query, root, page, offset, cursor, work, made,
     status: observation.status, level: observation.level, nextCursor: observation.nextCursor, nextPage: observation.nextPage, nextOffset:observation.nextOffset, atEnd:observation.atEnd, coverage:observation.coverage,
     items: observation.items.slice(0,5).map(item => ({id:item.id, title:item.title.slice(0,100), playback:item.playback})),
@@ -72,7 +73,7 @@ function isOldObservation(value: OldResult | undefined): value is OldResult & Ob
 // original decision time; a work's current state and a background completion can be much newer.
 async function historicalOutcome(made: number, legacy: OldResult | undefined): Promise<ActionReceipt> {
   const [activity, plan, job, work, failure, room, post] = await Promise.all([
-    one<{id:string;detail:string}>("SELECT id,detail FROM activities WHERE made=? ORDER BY rowid DESC LIMIT 1",made),
+    one<{id:string;detail:string}>("SELECT id,detail FROM activities WHERE made=? ORDER BY ordinal DESC LIMIT 1",made),
     one<{id:string;body:string}>("SELECT id,body FROM memories WHERE made=? AND kind='day_plan' AND scope IN ('public','self') AND hidden=0 LIMIT 1",made),
     one<{id:string;idea:string}>("SELECT id,idea FROM art_jobs WHERE made=? AND peer IS NULL AND scope IN ('public','self') LIMIT 1",made),
     one<{id:string;title:string}>("SELECT id,title FROM works WHERE made=? AND scope IN ('public','self') AND state<>'hidden' LIMIT 1",made),
@@ -105,15 +106,15 @@ async function historicalOutcome(made: number, legacy: OldResult | undefined): P
 }
 
 export async function recoverLastAction(state: State) {
-  const writes: D1PreparedStatement[] = [];
+  const writes: Statement[] = [];
   const legacy = state.lastResult as OldResult | undefined;
-  if (legacy !== undefined) writes.push(stmt("INSERT OR IGNORE INTO channel_state VALUES('legacy/action-result',?)",JSON.stringify(legacy)));
+  if (legacy !== undefined) writes.push(stmt("INSERT INTO channel_state VALUES('legacy/action-result',?) ON CONFLICT DO NOTHING",JSON.stringify(legacy)));
 
   const positions=await all<{made:number;detail:string;work:string|null}>(`SELECT a.made,a.detail,
     (SELECT s.work FROM work_steps s JOIN works w ON w.id=s.work WHERE s.url='/activity/'||a.id AND w.scope='public' LIMIT 1) AS work
-    FROM activities a WHERE json_extract(a.detail,'$.detail.kind')='reading' AND json_extract(a.detail,'$.detail.level')<>'metadata'
-    AND json_extract(a.detail,'$.detail.action') IN ('open','subtitles','comments','image','frames')
-    ORDER BY a.made DESC,a.rowid DESC LIMIT 12`);
+    FROM activities a WHERE (a.detail::jsonb#>>'{detail,kind}')='reading' AND (a.detail::jsonb#>>'{detail,level}')<>'metadata'
+    AND (a.detail::jsonb#>>'{detail,action}') IN ('open','subtitles','comments','image','frames')
+    ORDER BY a.made DESC,a.ordinal DESC LIMIT 12`);
   for (const position of positions.reverse()) {
     const read: Reading = JSON.parse(position.detail).detail;
     if (read.source==="bili" || read.source==="heybox") writes.push(readingBookmark(oldReading(read),{status:read.status??"ok",level:read.level,items:read.items},position.made,position.work??undefined));
@@ -128,11 +129,11 @@ export async function recoverLastAction(state: State) {
     }
   }
   const last = await one<{made:number;kind:string;id:string|null;incoming:number|null}>(`SELECT * FROM (
-    SELECT made,'decision' AS kind,NULL AS id,NULL AS incoming FROM model_usage WHERE task='activity' AND status='ok'
+    SELECT made,'decision' AS kind,NULL AS id,NULL::integer AS incoming FROM model_usage WHERE task='activity' AND status='ok'
     UNION ALL SELECT made,'record',id,NULL FROM activities
     UNION ALL SELECT made,'record',id,NULL FROM memories WHERE kind='day_plan' AND scope IN ('self','public') AND hidden=0
     UNION ALL SELECT made,'record',id,NULL FROM works WHERE scope IN ('self','public') AND state<>'hidden'
-    UNION ALL SELECT made,status,id,json_extract(details,'$.incoming') FROM reply_turns WHERE status IN ('queued','silent')
+    UNION ALL SELECT made,status,id,(details#>>'{incoming}')::boolean::int FROM reply_turns WHERE status IN ('queued','silent')
     UNION ALL SELECT made,'wake',id,NULL FROM memories WHERE kind='event' AND scope IN ('self','public') AND hidden=0 AND body='睡醒了。'
     ) ORDER BY made DESC, CASE kind WHEN 'queued' THEN 3 WHEN 'silent' THEN 3 WHEN 'decision' THEN 2 WHEN 'wake' THEN 1 ELSE 0 END DESC LIMIT 1`);
   state.lastResult = undefined;
