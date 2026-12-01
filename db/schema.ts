@@ -1,4 +1,5 @@
-import { blob, index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { sql } from "drizzle-orm";
+import { primaryKey, check, blob, index, integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 
 export const resident = sqliteTable("resident", {
   id: text("id").primaryKey(),
@@ -102,6 +103,7 @@ export const deliveries = sqliteTable("deliveries", {
   state: text("state").notNull(),
   attempt: integer("attempt").notNull(),
   nextTry: integer("next_try").notNull().default(0),
+  token: text("token"),
 });
 
 export const memoryRules = sqliteTable("memory_rules", {
@@ -164,4 +166,29 @@ export const cabinRequests = sqliteTable("cabin_requests", {
 export const cabinPreviews = sqliteTable("cabin_previews", {
   id: text("id").primaryKey(), item: text("item").notNull(), action: text("action").notNull(),
   base: text("base"), behavior: text("behavior").notNull(), args: text("args").notNull(),
+});
+
+export const lifeSessions = sqliteTable("life_sessions", {
+  id: text("id").primaryKey(), opened: integer("opened").notNull(), persona: text("persona").notNull(),
+  ended: integer("ended"), reason: text("reason"), handoff: text("handoff"),
+  memoryCursor: integer("memory_cursor").notNull().default(0), recycled: integer("recycled"),
+}, t=>[uniqueIndex("life_one_awake").on(sql`(1)`).where(sql`${t.ended} IS NULL`)]);
+export const lifeLog = sqliteTable("life_log", {
+  seq: integer("seq").primaryKey(), session: text("session").notNull().references(()=>lifeSessions.id),
+  at: integer("at").notNull(), kind: text("kind").notNull(), scope: text("scope").notNull(), data: text("data").notNull(),
+}, t=>[index("life_history").on(t.session,t.seq)]);
+export const lifeEvents = sqliteTable("life_events", {
+  id: text("id").primaryKey(), kind: text("kind").notNull(), ref: text("ref").notNull(), scope: text("scope").notNull(),
+  at: integer("at").notNull(), detail: text("detail").notNull().default(""), noticed: integer("noticed"), session: text("session"),
+}, t=>[index("life_unnoticed").on(t.noticed,t.at),index("life_event_target").on(t.kind,t.ref,t.at)]);
+export const lifeBookmarks = sqliteTable("life_bookmarks", {
+  id: text("id").primaryKey(), scope: text("scope").notNull(), title: text("title").notNull(), source: text("source").notNull(),
+  question: text("question").notNull(), position: integer("position").notNull().default(0), continuation: text("continuation"), level: text("level").notNull(),
+});
+export const lifePassages = sqliteTable("life_passages", {
+  book: text("book").notNull().references(()=>lifeBookmarks.id), part: integer("part").notNull(),
+  body: text("body").notNull(), duration: integer("duration").notNull(),
+}, t=>[primaryKey({columns:[t.book,t.part]}),check("life_positive_duration",sql`${t.duration}>0`)]);
+export const lifeSerial = sqliteTable("life_serial", {
+  prefix: text("prefix").primaryKey(), value: integer("value").notNull(),
 });

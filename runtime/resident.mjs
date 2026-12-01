@@ -7,8 +7,9 @@ import { readFileSync } from "node:fs";
 import { house } from "../db/resident";
 import { processPainting } from "../lib/life/painting-queue";
 import { recoverQQDeliveries } from "../lib/qq/delivery";
+import { recycleSleep } from "../lib/life/sleep-archive";
 import { indexMemories } from "../lib/semantic-memory";
-import { runQQ } from "../scripts/qq-bridge.mjs";
+import { runQQ } from "./resident/qq-socket.mjs";
 import { migrateSchema, migrateCabin, migrateResidentState } from "./resident/migrations.mjs";
 import { importSave } from "./resident/import-save.mjs";
 import { healthRecord, reportFailure } from "./resident/health.mjs";
@@ -53,15 +54,19 @@ await recoverQQDeliveries();
 await backupResident();
 void mirror();
 void runQQ(payload => handleGateway(payload, after), qqController.signal).catch(() => {});
-const indexTimer=setInterval(()=>void indexMemories().catch(error=>reportFailure("memory_index",error)),15000);
+async function memoryPass() {
+  await recycleSleep();
+  await indexMemories();
+}
+const indexTimer=setInterval(()=>void memoryPass().catch(error=>reportFailure("memory_index",error)),15000);
 let artPump;
 const artTimer=setInterval(()=>{
   if(artPump) return;
   artPump=processPainting().then(state=>{
-    if(state==="done") {deliverInBackground();void mirror();after(1500);}
+    if(state==="done" || state==="failed") {deliverInBackground();void mirror();after(1500);}
   }).catch(error=>reportFailure("art_queue",error)).finally(()=>{artPump=undefined;});
 },2500);
-void indexMemories().catch(error=>reportFailure("memory_index",error));
+void memoryPass().catch(error=>reportFailure("memory_index",error));
 after(2000);
 const mirrorTimer = setInterval(() => {
   void mirror();

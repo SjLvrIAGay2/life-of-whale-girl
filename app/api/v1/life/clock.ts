@@ -3,6 +3,7 @@ import { waitUntil } from "cloudflare:workers";
 import { createHash } from "node:crypto";
 import { one, stmt } from "../../../../db/connection";
 import { processPainting } from "../../../../lib/life/painting-queue";
+import { recycleSleep } from "../../../../lib/life/sleep-archive";
 import { tick } from "../../../../lib/life/tick";
 import { deliverQQ } from "../../../../lib/qq/delivery";
 import { json, operator, serviceClock, same } from "../../../../lib/security";
@@ -23,7 +24,8 @@ export async function clockRequest(req: Request) {
         createHash("sha256").update(dynamicKey).digest("hex"),
       ));
   if (!ok) return json({ error: apiErrors.schedulerCredentials }, 401);
-  const result = await tick("clock").finally(() => deliverQQ());
+  const result = await tick().finally(() => waitUntil(deliverQQ()));
+  waitUntil(recycleSleep());
   waitUntil(processPainting().then(()=>deliverQQ()));
   await stmt(
     "INSERT OR REPLACE INTO channel_state VALUES('clock-health',?)",

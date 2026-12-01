@@ -24,6 +24,7 @@ const imageProxy = process.env.WHALE_OPENAI_PROXY
   : undefined;
 export const env = {
   ...process.env,
+  WHALE_SELF_HOSTED: "1",
   WHALE_QQ_VOICE: qqVoiceCodec,
   WHALE_MEMORY_EMBED: localEmbedding(file),
   WHALE_IMAGE_TRANSPORT: imageProxy && {

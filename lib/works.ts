@@ -8,11 +8,14 @@ export type Work = {id:string;scope:string;title:string;kind:string;state:string
 export type WorkStep = {id:string;made:number;body:string;evidence:string|null;art:string|null;url:string|null;level:string|null};
 const short=(v:unknown,n:number)=>typeof v==="string"?v.trim().slice(0,n):"";
 // A reading attached to a work refers back to the activity, so changing its visibility also retracts that step.
-export const visibleWorkSteps = `(SELECT s.rowid AS position,s.* FROM work_steps s
-  WHERE s.url IS NULL OR s.url NOT LIKE '/activity/%' OR EXISTS
-    (SELECT 1 FROM activities a JOIN works w ON w.id=s.work JOIN resident r ON r.id='whale'
+// Older saves also contain everyday events copied into drawing histories without a picture or material.
+export const visibleWorkSteps = `(SELECT s.rowid AS position,s.* FROM work_steps s JOIN works w ON w.id=s.work
+  WHERE (w.kind<>'drawing' OR s.art IS NOT NULL OR s.url IS NOT NULL OR
+    (s.level IS NOT 'get_up' AND NOT EXISTS (SELECT 1 FROM memories m WHERE m.id=s.evidence AND m.kind='event')))
+  AND (s.url IS NULL OR s.url NOT LIKE '/activity/%' OR EXISTS
+    (SELECT 1 FROM activities a JOIN resident r ON r.id='whale'
       WHERE a.id=substr(s.url,11) AND (w.scope='self' OR
-        (w.scope='public' AND a.visibility='detail' AND COALESCE(json_extract(r.state,'$.sharing'),'detail')='detail'))))`;
+        (w.scope='public' AND a.visibility='detail' AND COALESCE(json_extract(r.state,'$.sharing'),'detail')='detail')))))`;
 export async function attachReading(work: string, activity: string, scope:string, now: number, next?: string) {
   const target=await one<Work>("SELECT * FROM works WHERE id=? AND scope IN ('self','public') AND state='active'",work);
   if (!target) return {attached:false,reason:"找不到这件进行中的作品。",writes:[]};
@@ -55,17 +58,6 @@ const ownArchive = `WITH archive AS (
 type ArchiveRow = Pick<Work,"id"|"scope"|"title"|"kind"|"state"|"updated"|"next"> &
   {job:string|null;jobState:string|null;art:string|null;artTitle:string|null;loose:number};
 
-export async function deskWorks(since:number, focus?:string) {
-  const rows=await all<ArchiveRow & {latest:string|null}>(ownArchive+`
-    SELECT a.*,(SELECT substr(s.body,1,180) FROM ${visibleWorkSteps} s WHERE s.work=a.id ORDER BY s.made DESC,s.position DESC LIMIT 1) AS latest
-    FROM archive a WHERE id=? OR state='active' OR updated>=?
-    ORDER BY id=? DESC,updated>=? DESC,updated DESC,id LIMIT 8`,focus??"",since,focus??"",since);
-  return rows.map(({id,scope,title,kind,state,next,job,jobState,art,artTitle,latest})=>({
-    id,scope,title,kind,state,next:next||undefined,latest:latest && latest!==artTitle?latest:undefined,
-    drawing:job||art?{job,state:jobState,art,title:artTitle}:undefined,
-  }));
-}
-
 export async function browseOwnWorks(query:string,offset:number) {
   const rows=await all<Pick<ArchiveRow,"id"|"scope"|"kind"|"state"|"title"|"artTitle">>(ownArchive+`
     SELECT id,scope,kind,state,title,artTitle FROM archive WHERE
@@ -77,19 +69,21 @@ export function findOwnWork(id:string) {
   return one<ArchiveRow>(ownArchive+" SELECT * FROM archive WHERE id=?",id);
 }
 
+const drawingForWork = `m.kind='drawing' AND EXISTS (
+  SELECT 1 FROM drawings d WHERE m.source='/picture/'||d.id AND d.scope=m.scope
+  AND (EXISTS (SELECT 1 FROM work_steps s WHERE s.work=w.id AND s.art=d.id AND s.level IS NOT 'reference')
+    OR EXISTS (SELECT 1 FROM art_jobs j WHERE j.work=w.id AND j.art=d.id)))`;
+
 // Each option carries an actual memory ID and the operations it can substantiate.
 // Filter by the selected work's scope before putting any text into the decision.
 export async function workEvidenceChoices(id:unknown, action?:unknown) {
   const work=await one<Work>("SELECT * FROM works WHERE id=? AND scope IN ('public','self') AND state<>'hidden'",short(id,100));
   if(!work) return {evidence:[]};
   const picture=`EXISTS(SELECT 1 FROM drawings d WHERE m.source='/picture/'||d.id AND d.scope IN ('public',w.scope))`;
-  const advance=`(m.kind IN ('observation','episode','event') OR (m.kind='drawing' AND ${picture}))`;
-  const finish=`CASE WHEN w.kind='drawing' THEN m.kind='drawing' AND
-    EXISTS(SELECT 1 FROM drawings d WHERE m.source='/picture/'||d.id AND d.scope=m.scope) AND
-    (EXISTS(SELECT 1 FROM work_steps s WHERE s.work=w.id AND m.source='/picture/'||s.art)
-      OR EXISTS(SELECT 1 FROM art_jobs j WHERE j.work=w.id AND m.source='/picture/'||j.art))
-    ELSE ${advance} OR (w.kind='writing' AND m.kind='manuscript' AND EXISTS
-      (SELECT 1 FROM work_steps s WHERE s.work=w.id AND s.level='draft' AND s.evidence=m.id)) END`;
+  const advance=`CASE WHEN w.kind='drawing' THEN ${drawingForWork}
+    ELSE m.kind IN ('observation','episode','event') OR (m.kind='drawing' AND ${picture}) END`;
+  const finish=`(${advance} OR (w.kind='writing' AND m.kind='manuscript' AND EXISTS
+    (SELECT 1 FROM work_steps s WHERE s.work=w.id AND s.level='draft' AND s.evidence=m.id)))`;
   const rows=await all<Pick<Memory,'id'|'kind'|'made'|'body'|'source'> & {advance:number;finish:number}>(`WITH candidates AS (
     SELECT m.id,m.kind,m.made,substr(m.body,1,240) AS body,m.source,${advance} AS advance,${finish} AS finish
     FROM memories m JOIN works w ON w.id=? WHERE m.hidden=0 AND m.scope IN ('public',w.scope))
@@ -180,6 +174,8 @@ export async function prepareWorkEdit(scope:string, raw:any, now:number, newEvid
   if(!id) return skippedWork("没有给出要修改的作品编号（work.id）。",undefined,"work.id");
   const work=await one<Work>("SELECT * FROM works WHERE scope=? AND id=? AND state<>'hidden'",scope,id);
   if(!work) return skippedWork("在这里找不到与这个编号对应的作品（work.id）。",undefined,"work.id");
+  if(work.kind==="drawing" && raw.kind==="writing" && (raw.action==="advance" || raw.action==="finish"))
+    return skippedWork("《"+work.title+"》是画作。续画请用 draw，把作品编号 "+id+" 填入 work。",id,"work.id");
   if((raw.action==="advance" || raw.action==="finish") && work.state!=="active")
     return skippedWork("《"+work.title+"》"+(work.state==="shelved"?"已搁置":"已结束")+"，本次没有添加进度。",id);
   const writes=[];
@@ -191,16 +187,16 @@ export async function prepareWorkEdit(scope:string, raw:any, now:number, newEvid
     const evidenceId=typeof raw.evidence==="string"?raw.evidence.trim():"";
     if(!(draft && work.kind==="writing") && raw.evidence!=null && !evidenceId)
       return skippedWork("work.evidence 需要一条记录的编号，可从 workHelp.evidence 选择 evidenceId。",id,"work.evidence");
-    let evidence=newEvidence.find(m=>m.id===evidenceId && !m.hidden && ["public",scope].includes(m.scope)) ??
-      await one<Memory>("SELECT * FROM memories WHERE id=? AND scope IN ('public',?) AND hidden=0",evidenceId,scope);
-    if(work.kind==="drawing" && raw.action==="finish") {
-      evidence=await one<Memory>(`SELECT m.* FROM memories m JOIN drawings d ON m.source='/picture/'||d.id AND m.scope=d.scope
-        WHERE m.kind='drawing' AND m.hidden=0 AND m.scope IN ('public',?) AND (?='' OR m.id=?)
-        AND (EXISTS(SELECT 1 FROM work_steps s WHERE s.work=? AND s.art=d.id)
-          OR EXISTS(SELECT 1 FROM art_jobs j WHERE j.work=? AND j.art=d.id))
-        ORDER BY m.made DESC LIMIT 1`,scope,evidenceId,evidenceId,work.id,work.id);
-      if(!evidence) return skippedWork(evidenceId?"这条记录无法核实《"+work.title+"》已成图。可从 workHelp.evidence 选择这件作品的成图记录。":
+    let evidence: Memory | null | undefined;
+    if(work.kind==="drawing" && (evidenceId || raw.action==="finish")) {
+      evidence=await one<Memory>(`SELECT m.* FROM memories m JOIN works w ON w.id=?
+        WHERE m.hidden=0 AND m.scope IN ('public',w.scope) AND (?='' OR m.id=?)
+        AND ${drawingForWork} ORDER BY m.made DESC,m.rowid DESC LIMIT 1`,work.id,evidenceId,evidenceId);
+      if(!evidence) return skippedWork(evidenceId?"请引用《"+work.title+"》自己的画稿记录，或用 draw 继续画这件作品。":
         "《"+work.title+"》还没有已保存的成图。",id,evidenceId?"work.evidence":undefined);
+    } else if(evidenceId) {
+      evidence=newEvidence.find(m=>m.id===evidenceId && !m.hidden && ["public",scope].includes(m.scope)) ??
+        await one<Memory>("SELECT * FROM memories WHERE id=? AND scope IN ('public',?) AND hidden=0",evidenceId,scope);
     }
     if(draft && work.kind==="writing") {
       const version=manuscriptStep(work,draft,raw.action==="finish",now,origins);
@@ -255,9 +251,10 @@ export async function publicRoom() {
 }
 export async function artProcess(scope:string,id:string) {
   const work=await one<{id:string;title:string}>(`SELECT w.id,w.title FROM work_steps s JOIN works w ON w.id=s.work
-    JOIN drawings d ON d.id=s.art WHERE s.art=? AND w.scope=? AND d.scope=? AND w.state<>'hidden' LIMIT 1`,id,scope,scope);
+    JOIN drawings d ON d.id=s.art WHERE s.art=? AND w.scope=? AND d.scope=? AND w.state<>'hidden'
+    ORDER BY s.level IS 'reference',s.rowid LIMIT 1`,id,scope,scope);
   if(!work) return null;
   const steps=await workHistory(scope,work.id);
-  const posts=scope==="public"?await all<{day:string}>(`SELECT day FROM daily_posts p WHERE EXISTS(SELECT 1 FROM json_each(p.evidence) e JOIN work_steps s ON s.evidence=e.value WHERE s.work=?) ORDER BY day DESC LIMIT 8`,work.id):[];
+  const posts=scope==="public"?await all<{day:string}>(`SELECT day FROM daily_posts p WHERE EXISTS(SELECT 1 FROM json_each(p.evidence) e JOIN ${visibleWorkSteps} s ON s.evidence=e.value WHERE s.work=?) ORDER BY day DESC LIMIT 8`,work.id):[];
   return {...work,steps,days:posts.map(p=>p.day)};
 }

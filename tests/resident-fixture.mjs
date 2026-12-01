@@ -29,16 +29,21 @@ export async function residentFixture(t, exports) {
   const bundle = await bundleResident(dir, {
     stdin: { resolveDir: process.cwd(), contents: 'export { env, sqlite } from "./runtime/bindings.mjs";\n' + exports },
   });
-  const previousDB = process.env.WHALE_DB;
-  let api;
-  try {
-    process.env.WHALE_DB = join(dir, "data", "resident.sqlite");
-    api = await import(pathToFileURL(bundle).href);
-  } finally {
-    if (previousDB === undefined) delete process.env.WHALE_DB;
-    else process.env.WHALE_DB = previousDB;
+  let generation=0;
+  async function reopen() {
+    sqlite?.close();
+    const previousDB=process.env.WHALE_DB;
+    try {
+      process.env.WHALE_DB=join(dir,"data","resident.sqlite");
+      const api=await import(pathToFileURL(bundle).href+"?generation="+(++generation));
+      sqlite=api.sqlite;
+      return {...api,reopen};
+    } finally {
+      if (previousDB===undefined) delete process.env.WHALE_DB;
+      else process.env.WHALE_DB=previousDB;
+    }
   }
-  sqlite = api.sqlite;
+  const api=await reopen();
   for (const file of (await readdir("drizzle")).filter(n => n.endsWith(".sql")).sort()) {
     sqlite.exec(await readFile(join("drizzle", file), "utf8"));
   }

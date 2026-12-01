@@ -35,6 +35,9 @@ export type State = {
   config?: Overrides;
   name: string;
   mode: "awake" | "asleep";
+  life?: import("../lib/life/awake").Awake;
+  place?: "bed" | "desk";
+  wakePeer?: string;
   wakeAt: number;
   nextAt: number;
   sleepAt: number;
@@ -57,7 +60,6 @@ export type State = {
   interests: string[];
   attention: string;
   question?: { text: string; source?: import("../lib/media/reading").ReadRequest["source"]; id?: string; page?: number };
-  focusWork?: string;
   shareEpoch?:string;
   sharing?: import("./activity").Visibility;
   currentActivity?: string;

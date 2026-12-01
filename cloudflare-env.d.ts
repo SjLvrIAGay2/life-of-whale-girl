@@ -14,6 +14,11 @@ declare namespace Cloudflare {
       toSilk(wave: Uint8Array): Promise<Uint8Array>;
     };
     WHALE_MODEL?: string;
+    WHALE_CONTEXT_WINDOW?: string;
+    WHALE_OUTPUT_TOKENS?: string;
+    WHALE_CONTEXT_MARGIN?: string;
+    WHALE_FATIGUE_SOFT?: string;
+    WHALE_FATIGUE_HIGH?: string;
     WHALE_MEMORY_EMBED?: { model: string; encode(texts: string[], query?: boolean): Promise<Float32Array[]> };
     BILI_COOKIE?: string;
     HEYBOX_COOKIE?: string;

@@ -1,0 +1,526 @@
+import { z } from "zod";
+import { routes } from "../../config/routes";
+import { dayOf, residentId } from "../../content/initial";
+import { all, one, stmt } from "../../db/connection";
+import { memory } from "../../db/memories";
+import { activityPage, play, publicActivity, record } from "../activities";
+import { arrange } from "../cabin-furniture";
+import { prepareWorkEdit } from "../works";
+import { setAlarm } from "../sleep";
+import { queuePainting } from "./painting-queue";
+import { recall } from "./memory-recall";
+import { catalog, available, type ToolName } from "./react-tools";
+import {
+  drowsiness,
+  local,
+  minute,
+  peerOf,
+  publicMailId,
+  serial,
+  type Acting,
+  type Choice,
+  type Receipt,
+} from "./awake";
+import { bookmarks, findReading, saveReading, startReading } from "./books";
+import { deliveryWords, inbox, matchPause } from "./life-events";
+
+async function friend(peer: string) {
+  if (!peer.startsWith("qq-") || !(await one("SELECT 1 FROM channel_state WHERE id=?", "friend/" + peer)))
+    throw Error("联系人不在通讯录中");
+}
+function dateAt(value: string) {
+  const stamp = value.replace(" ", "T");
+  const at = Date.parse(stamp + ":00+08:00");
+  if (!Number.isFinite(at) || local(at) !== stamp.replace("T", " "))
+    throw Error("请填写上海当地年月日和时分");
+  return at;
+}
+function nowAt(t: Acting, place: "bed" | "desk") {
+  t.state.place = place;
+  t.state.inBed = place === "bed";
+}
+async function pause(
+  t: Acting,
+  kind: "rest" | "wait",
+  a: z.infer<typeof catalog.wait.schema>,
+): Promise<Receipt> {
+  if (!!a.event !== !!a.ref) throw Error("等待事件需要类型和原编号");
+  if (a.interruptPeer) {
+    if (t.life.scope !== "self" && peerOf(t.life.scope) !== a.interruptPeer) throw Error("请选择当前联系人");
+    await friend(a.interruptPeer);
+  }
+  if (!a.event && !a.minutes && !a.until && !a.interruptPeer) throw Error("休息或等待需要结束时间或事件条件");
+  const until = a.until
+    ? dateAt(a.until)
+    : a.minutes
+      ? t.now + Math.ceil(a.minutes * minute)
+      : Number.MAX_SAFE_INTEGER;
+  if (until <= t.now) throw Error("休息或等待的结束时间已经过去");
+  const p = (t.life.pause = {
+    kind,
+    scope: t.life.scope,
+    start: t.now,
+    until,
+    target: a.event && a.ref ? { kind: a.event, ref: a.ref } : undefined,
+    interruptPeer: a.interruptPeer,
+    dozeAt: kind === "rest" && drowsiness(t.state, t.now) >= 1.2 ? t.now + 4 * minute : undefined,
+  });
+  const ready = await matchPause(p, t.now, t.state.place);
+  t.state.nextAt = Math.min(until, p.dozeAt ?? Infinity, ready ?? Infinity);
+  if (kind === "rest") {
+    nowAt(t, "bed");
+    record(t, { kind: "rest", description: "躺着歇一会儿。" });
+  }
+  return {
+    text:
+      ready !== undefined
+        ? "等待条件已经满足。"
+        : kind === "rest"
+          ? "躺下休息，到了约定的时候再留意手机。"
+          : "已经登记等待条件。",
+  };
+}
+async function openLetter(t: Acting, id: string, page: number): Promise<Receipt> {
+  const m = await one<{
+    id: string;
+    peer: string;
+    body: string;
+    made: number;
+    handled_at: number | null;
+    sender: string | null;
+    image_count: number;
+    quoted_text: string | null;
+  }>(
+    `SELECT m.*,c.value AS sender FROM messages m LEFT JOIN channel_state c ON c.id='name/'||m.peer
+     WHERE m.id=? AND side='in' AND withdrawn=0 AND withheld=0 AND EXISTS(SELECT 1 FROM channel_state WHERE id='friend/'||m.peer)
+       AND (?='self' OR 'chat:'||peer=?) AND EXISTS(SELECT 1 FROM life_events WHERE kind='mail' AND ref=m.id AND noticed IS NOT NULL)`,
+    "qq:" + publicMailId(id),
+    t.life.scope,
+    t.life.scope,
+  );
+  if (!m) throw Error("这条来信不在当前可打开的通知中");
+  t.life.scope = "chat:" + m.peer;
+  t.writes.push(stmt("UPDATE messages SET handled_at=coalesce(handled_at,?) WHERE id=?", t.now, m.id));
+  const full =
+    m.body +
+    (m.quoted_text ? "\n引用：" + m.quoted_text : "") +
+    (m.image_count ? "\n附图 " + m.image_count + " 张。" : "");
+  const characters = Array.from(full);
+  const excerpt = characters.slice((page - 1) * 720, page * 720).join("");
+  return {
+    text:
+      "QQ " +
+      publicMailId(m.id) +
+      " · " +
+      local(m.made) +
+      " " +
+      (m.sender || m.peer) +
+      " 说：“" +
+      excerpt +
+      "”" +
+      (characters.length > page * 720 ? "（可翻到下一页）" : ""),
+    ref: publicMailId(m.id),
+    scope: t.life.scope,
+    query: true,
+    memory: { kind: "conversation", id: "chat-in-" + m.id + (page === 1 ? "" : "/" + page), source: m.id },
+  };
+}
+async function sendQQ(t: Acting, a: z.infer<typeof catalog.send_qq.schema>): Promise<Receipt> {
+  const peer = peerOf(t.life.scope)!;
+  await friend(peer);
+  if (!a.text && !a.art) throw Error("没有可发送的文字或成稿");
+  if (
+    a.art &&
+    !(await one("SELECT 1 FROM drawings WHERE id=? AND scope IN ('public',?)", a.art, t.life.scope))
+  )
+    throw Error("这张成稿不在可分享范围内");
+  const reply = a.replyTo ? "qq:" + publicMailId(a.replyTo) : null;
+  if (
+    reply &&
+    !(await one(
+      "SELECT 1 FROM messages WHERE id=? AND peer=? AND side='in' AND handled_at IS NOT NULL AND withheld=0 AND withdrawn=0",
+      reply,
+      peer,
+    ))
+  )
+    throw Error("找不到当前好友已打开的这封信");
+  const prior = await one<{ id: string; state: string }>(
+    `SELECT m.id,coalesce(d.state,'queued') AS state FROM messages m
+    LEFT JOIN deliveries d ON d.id=m.id WHERE m.side='out' AND peer=? AND art IS ? AND reply_to IS ?
+    AND (m.body=? OR m.art IS NOT NULL) AND (d.state IS NULL OR d.state IN ('preparing','sending','unknown','retry') OR m.reply_to IS NOT NULL OR (m.art IS NOT NULL AND d.state='sent'))
+    ORDER BY m.rowid DESC LIMIT 1`,
+    peer,
+    a.art ?? null,
+    reply,
+    a.text,
+  );
+  if (prior)
+    return {
+      text: "原投递 " + prior.id + "：" + (deliveryWords[prior.state] ?? prior.state) + "。",
+      ref: prior.id,
+      query: true,
+    };
+  if (
+    a.fulfills &&
+    !(await one(
+      "SELECT 1 FROM memories WHERE id=? AND kind='promise' AND scope=? AND hidden=0 AND resolved=0",
+      a.fulfills,
+      t.life.scope,
+    ))
+  )
+    throw Error("找不到与当前好友的这项约定");
+  const id = await serial(t, "R");
+  if (a.fulfills)
+    t.writes.push(stmt("UPDATE memories SET closed_by=? WHERE id=?", "chat-out-" + id, a.fulfills));
+  t.writes.push(
+    stmt(
+      `INSERT INTO messages(id,peer,made,side,body,art,reply_to,batch_id,seq)
+    SELECT ?,?,?,'out',?,?,?,?,coalesce(max(seq),0)+1 FROM messages WHERE reply_to=?`,
+      id,
+      peer,
+      t.now,
+      a.text,
+      a.art ?? null,
+      reply,
+      id,
+      reply,
+    ),
+  );
+  return {
+    text: id + " 已入列，送达待确认。" + (a.art ? "附件 " + a.art + "。" : ""),
+    ref: id,
+    status: "queued",
+    memory: { kind: "event", source: id },
+  };
+}
+async function works(t: Acting, page: number): Promise<Receipt> {
+  nowAt(t, "desk");
+  const offset = (page - 1) * 6,
+    scope = t.life.scope;
+  const [art, work, jobs] = await Promise.all([
+    all<{ id: string; title: string }>(
+      "SELECT id,title FROM drawings WHERE scope IN ('public',?) ORDER BY made DESC,rowid DESC LIMIT 6 OFFSET ?",
+      scope,
+      offset,
+    ),
+    all<{ id: string; title: string; kind: string; state: string; next: string }>(
+      "SELECT id,title,kind,state,next FROM works WHERE scope IN ('public',?) AND state<>'hidden' ORDER BY updated DESC LIMIT 6 OFFSET ?",
+      scope,
+      offset,
+    ),
+    all<{ id: string; state: string; art: string | null }>(
+      "SELECT id,state,art FROM art_jobs WHERE scope IN ('public',?) ORDER BY made DESC LIMIT 6 OFFSET ?",
+      scope,
+      offset,
+    ),
+  ]);
+  return {
+    text:
+      [
+        ...art.map(
+          (x) => "成稿 " + x.id + "《" + x.title + "》" + (peerOf(scope) ? "，可发给当前好友。" : "。"),
+        ),
+        ...work.map((x) => (x.kind === "drawing" ? "画作 " : "作品 ") + x.id + "《" + x.title + "》" + x.state + " " + x.next),
+        ...jobs.map((x) => "画稿任务 " + x.id + "：" + x.state + (x.art ? "，成稿 " + x.art : "")),
+      ].join("\n") || "书桌上还没有作品。",
+    query: true,
+  };
+}
+async function checkReceipt(t: Acting, id: string): Promise<Receipt> {
+  const scope = t.life.scope;
+  const m = await one<{ state: string; at: number | null }>(
+    `SELECT coalesce(d.state,'queued') AS state,
+    (SELECT max(at) FROM life_events WHERE kind='delivery' AND ref=m.id) AS at FROM messages m
+    LEFT JOIN deliveries d ON m.id=d.id WHERE m.id=? AND side='out' AND ('chat:'||peer=? OR ?='self')`,
+    id,
+    scope,
+    scope,
+  );
+  if (m)
+    return {
+      text: id + " " + (deliveryWords[m.state] ?? m.state) + (m.at ? "（" + local(m.at) + "）" : "") + "。",
+      query: true,
+    };
+  const j = await one<{ state: string; art: string | null }>(
+    "SELECT state,art FROM art_jobs WHERE id=? AND (scope IN ('public',?) OR ?='self')",
+    id,
+    scope,
+    scope,
+  );
+  if (!j) throw Error("当前视图找不到这个编号");
+  nowAt(t, "desk");
+  return { text: "画稿 " + id + "：" + j.state + (j.art ? "，成稿 " + j.art : "") + "。", query: true };
+}
+type Handlers = {
+  [K in ToolName]: (t: Acting, args: z.infer<(typeof catalog)[K]["schema"]>) => Promise<Receipt>;
+};
+async function publicActivityChoices(t: Acting) {
+  const recent = await activityPage(t.state, 0, 4);
+  if (!recent.length) return t.state.sharing === "hidden"
+    ? "小屋目前隐藏日常，没有可引用的公开活动。"
+    : "目前没有可引用的公开日常。";
+  return "可引用的公开日常\n" + recent.map((x) => local(x.made) + " " + x.label + " · " + x.id).join("\n");
+}
+const handlers: Handlers = {
+  async look(t, a) {
+    if (a.place) nowAt(t, a.place);
+    return {
+      text:
+        (t.state.place === "desk" ? "你在书桌前。" : "你在床边。") +
+        "眼前有" +
+        t.state.room.map((x) => x.id + "（" + x.x + "," + x.y + "）").join("、") +
+        "。" +
+        (t.life.scope === "public" ? "\n" + await publicActivityChoices(t) : ""),
+      query: true,
+    };
+  },
+  bookmarks: (t, a) => bookmarks(t, a.page ?? 1),
+  read_next: (t, a) => startReading(t, a.id, a.after),
+  find_reading: (t, a) => findReading(t, a.source, a.query, a.page ?? 1),
+  save_reading: (t, a) => saveReading(t, {
+    source: a.source,
+    id: a.id,
+    action: a.material ?? (a.source === "bili" ? "subtitles" : "open"),
+  }, a.question ?? ""),
+  async contacts(t, a) {
+    const rows = await all<{ peer: string; name: string | null }>(
+      `SELECT substr(f.id,8) AS peer,c.value AS name FROM channel_state f
+      LEFT JOIN channel_state c ON c.id='name/'||substr(f.id,8) WHERE f.id LIKE 'friend/qq-%' ORDER BY f.id LIMIT 8 OFFSET ?`,
+      ((a.page ?? 1) - 1) * 8,
+    );
+    return {
+      text: rows.map((x) => (x.name ?? "QQ 好友") + " " + x.peer).join("\n") || "这一页没有联系人。",
+      query: true,
+    };
+  },
+  async inbox(t, a) {
+    return { text: await inbox(t, a.page ?? 1), query: true };
+  },
+  open_letter: (t, a) => openLetter(t, a.id, a.page ?? 1),
+  async focus(t, a) {
+    if (!["public", "self"].includes(a.audience)) {
+      if (t.life.scope !== "self" && peerOf(t.life.scope) !== a.audience)
+        throw Error("先回到自己的视图再选联系人");
+      await friend(a.audience);
+      t.life.scope = "chat:" + a.audience;
+    } else t.life.scope = a.audience;
+    const choices = t.life.scope === "public" ? "\n" + await publicActivityChoices(t) : "";
+    return { text: "你现在可以使用 " + t.life.scope + " 范围里的记录。" + choices, scope: t.life.scope, query: true };
+  },
+  async chat_history(t, a) {
+    const rows = await all<{ id: string; made: number; side: string; body: string }>(
+      `SELECT m.id,m.made,m.side,m.body FROM messages m
+      LEFT JOIN deliveries d ON d.id=m.id WHERE m.peer=? AND m.withheld=0 AND m.withdrawn=0
+      AND ((m.side='in' AND m.handled_at IS NOT NULL) OR (m.side='out' AND d.state='sent'))
+      ORDER BY m.made DESC,m.rowid DESC LIMIT 5 OFFSET ?`,
+      peerOf(t.life.scope),
+      ((a.page ?? 1) - 1) * 5,
+    );
+    return {
+      text:
+        rows
+          .reverse()
+          .map(
+            (m) =>
+              local(m.made) +
+              " · " +
+              (m.side === "in" ? peerOf(t.life.scope) : "鲸鱼娘") +
+              "〔" +
+              publicMailId(m.id) +
+              "〕" +
+              m.body.slice(0, 320),
+          )
+          .join("\n") || "这里还没有已读的谈话。",
+      query: true,
+    };
+  },
+  async read_memory(t, a) {
+    const m = await one<{ body: string; source: string; made: number }>(
+      "SELECT body,source,made FROM memories WHERE scope IN ('public',?) AND id=? AND hidden=0 AND (expires IS NULL OR expires>?)",
+      t.life.scope,
+      a.id,
+      t.now,
+    );
+    if (!m) throw Error("当前视图没有这条记忆");
+    const page = a.page ?? 1;
+    return {
+      text:
+        local(m.made) +
+        "〔来源 " +
+        (m.source || a.id) +
+        "〕" +
+        m.body.slice((page - 1) * 720, page * 720) +
+        (m.body.length > page * 720 ? "（后面还有一页）" : ""),
+      query: true,
+    };
+  },
+  async recall(t, a) {
+    const page = a.page ?? 1;
+    const rows = await recall(
+      [...new Set(["public", t.life.scope])],
+      a.cue,
+      t.now,
+      [],
+      true,
+      a.cue,
+      Math.min(48, page * 4),
+    );
+    return {
+      text:
+        rows
+          .slice((page - 1) * 4, page * 4)
+          .map(
+            (m) =>
+              local(m.made) +
+              " · " +
+              m.id +
+              " " +
+              m.body.slice(0, 320) +
+              "〔来源 " +
+              (m.source || m.id) +
+              "〕",
+          )
+          .join("\n") || "这页没找到相关的回忆。",
+      query: true,
+    };
+  },
+  async promises(t, a) {
+    const rows = await all<{ id: string; body: string; quote: string }>(
+      `SELECT id,body,quote FROM memories WHERE scope=? AND kind='promise'
+      AND resolved=0 AND hidden=0 ORDER BY due,made LIMIT 8 OFFSET ?`,
+      t.life.scope,
+      ((a.page ?? 1) - 1) * 8,
+    );
+    return {
+      text:
+        rows.map((m) => m.id + " " + m.body + " · " + (m.quote ?? "有机会再看")).join("\n") ||
+        "暂时没有未了的约定。",
+      query: true,
+    };
+  },
+  async remember_promise(t, a) {
+    const due = a.due ? dateAt(a.due) : null,
+      peer = peerOf(t.life.scope);
+    if (
+      peer &&
+      !(await one(
+        `SELECT 1 FROM messages m JOIN deliveries d ON d.id=m.id WHERE m.id=? AND peer=?
+      AND side='out' AND d.state='sent' AND instr(m.body,?)>0`,
+        a.outgoing ?? "",
+        peer,
+        a.text,
+      ))
+    )
+      throw Error("好友约定需要引用已确认发出的原话");
+    const source = a.outgoing ?? t.life.id;
+    const m = memory(
+      {
+        scope: t.life.scope,
+        kind: "promise",
+        body: a.text,
+        quote: a.when,
+        due,
+        source,
+        evidence: JSON.stringify([source]),
+      },
+      t.now,
+    );
+    t.writes.push(m.write);
+    return { text: "记下了 " + m.row.id + "，" + a.when + " 再回看。", ref: m.row.id };
+  },
+  async resolve_promise(t, a) {
+    if (
+      !(await one(
+        "SELECT 1 FROM memories WHERE id=? AND scope=? AND kind='promise' AND resolved=0 AND hidden=0",
+        a.id,
+        t.life.scope,
+      ))
+    )
+      throw Error("没有这项未了的约定");
+    t.writes.push(stmt("UPDATE memories SET resolved=1 WHERE id=?", a.id));
+    return { text: "约定 " + a.id + " 已处理。", ref: a.id };
+  },
+  works: (t, a) => works(t, a.page ?? 1),
+  async edit_work(t, a) {
+    const r = await prepareWorkEdit(t.life.scope, { ...a, kind: "writing", action: a.op }, t.now);
+    if (r.status === "skipped") throw Error(r.summary);
+    t.writes.push(...r.writes);
+    return { text: r.summary, ref: r.ref, query: !r.writes.length };
+  },
+  async draw(t, a) {
+    nowAt(t, "desk");
+    const job = await queuePainting(t, t.life.scope, a.idea, a.style ?? "", a.work, a.baseArt);
+    if (job.existing) return { text: "这件作品已有画稿 " + job.id + " 在队列里。", ref: job.id, query: true };
+    if (t.life.scope === "public") record(t, { kind: "draw", description: "正在画画。" }, undefined, job.id);
+    return {
+      text: "画稿 " + job.id + " 已排队，作品编号 " + job.workId + "。",
+      ref: job.id,
+      status: "queued",
+      memory: { kind: "event", source: job.id },
+    };
+  },
+  check_receipt: (t, a) => checkReceipt(t, a.id),
+  send_qq: sendQQ,
+  async game(t, a) {
+    const result = await play(t, a, crypto.randomUUID());
+    record(t, result);
+    return {
+      text: "棋局 " + result.save + "\n" + result.game.board.join("\n") + "\n" + result.game.feedback,
+      ref: result.save,
+      query: a.op === "look",
+    };
+  },
+  async arrange(t, a) {
+    t.writes.push(...(await arrange(t.state, a)).writes);
+    record(t, { kind: "room", description: "调整了小屋里的家具。" });
+    return { text: "家具已摆好。", memory: { kind: "event" } };
+  },
+  async share(t, a) {
+    t.state.sharing = a.visibility;
+    t.state.shareEpoch = crypto.randomUUID();
+    return { text: "公开日常的可见程度已设为 " + a.visibility + "。" };
+  },
+  async post(t, a) {
+    const day = dayOf(t.now);
+    if (await one("SELECT 1 FROM daily_posts WHERE day=?", day))
+      return { text: day + " 的动态已经发布。", ref: day, status: "skipped", query: true };
+    const source = await publicActivity(t.state, a.source);
+    if (!source) throw Error("这条活动当前不可引用，请用 look 查看公开日常并选择编号");
+    t.writes.push(
+      stmt(
+        "INSERT INTO daily_posts(day,resident,made,body,evidence,sources) VALUES(?,?,?,?,?,?) ON CONFLICT(day) DO NOTHING",
+        day,
+        residentId,
+        t.now,
+        a.text,
+        JSON.stringify([source.id]),
+        JSON.stringify([{ name: source.label, url: routes.activity + encodeURIComponent(source.id) }]),
+      ),
+    );
+    return { text: day + " 的动态已放到小屋。", ref: day, memory: { kind: "event", source: source.id } };
+  },
+  wait: (t, a) => pause(t, "wait", a),
+  rest: (t, a) => pause(t, "rest", a),
+  async set_alarm(t, a) {
+    return { text: setAlarm(t.state, { op: "set", time: a.time }, t.now), memory: { kind: "event" } };
+  },
+  async try_sleep(t, a) {
+    if (a.wakePeer) {
+      if (t.life.scope !== "self" && peerOf(t.life.scope) !== a.wakePeer) throw Error("请选择当前联系人");
+      await friend(a.wakePeer);
+    }
+    t.state.wakePeer = a.wakePeer;
+    nowAt(t, "bed");
+    t.state.nextAt = t.now + 3 * minute;
+    t.life.pause = { kind: "settle", scope: t.life.scope, start: t.now, until: t.state.nextAt };
+    return { text: "你躺下来试着入睡，身体还醒着。" };
+  },
+};
+export async function act(t: Acting, choice: Choice) {
+  if (!Object.hasOwn(catalog, choice.name) || !available(choice.name as ToolName, t.life.scope))
+    throw Error("当前受众没有这个工具");
+  const name = choice.name as ToolName;
+  const args = catalog[name].schema.parse(choice.args);
+  // The indexed pair has already been matched and validated above.
+  return (handlers[name] as (t: Acting, a: typeof args) => Promise<Receipt>)(t, args);
+}

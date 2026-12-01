@@ -39,7 +39,7 @@ export function createResidentServer({ site, mirror, backupResident, after }) {
     else if (
       u.pathname === routes.life + op && [
         "admin",
-        "clock","studio","home","activity","work-history",
+        "clock","qq","qq-bridge","bridge-key","clock-key","studio","home","activity","work-history",
         "health",
         "qq-config",
         "qq-pair",
@@ -57,7 +57,7 @@ export function createResidentServer({ site, mirror, backupResident, after }) {
     else return Response.json({ error: "未知入口" }, { status: 404 });
     if (req.method === "POST" && response.ok) {
       void mirror();
-      if (["clock","setting", "name", "room"].includes(op)) after(1500);
+      if (["qq","qq-bridge","clock","setting", "name", "room"].includes(op)) after(0);
     }
     return response;
   }
@@ -84,6 +84,7 @@ export function createResidentServer({ site, mirror, backupResident, after }) {
       for (const k of [
         "authorization",
         "x-whale-clock",
+        "x-whale-bridge","x-signature-timestamp","x-signature-ed25519",
         "origin",
         "accept",
         "content-type",

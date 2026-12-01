@@ -24,7 +24,7 @@ export const activityHelp = {
   get_up: "醒来后用 get_up 起床。",
   alarm: "alarm 填 op（set、off、snooze），可选闹钟 id。用 time 填上海 HH:mm 或带日期的时间，或用 minutes 填多久以后响。",
   plan: [
-    '用 idea 写打算。比如 {"action":"plan","name":"draw","idea":"画一张窗边的速写"}。name 可选 read、draw、room、play、writing。定了期限可以把时间原话写在 when，明确到日期和时刻可补 dueLocal（上海 YYYY-MM-DDTHH:mm）。',
+    "用 idea 写自己的打算，name 可选 read、draw、room、play、writing。定了期限可以把时间原话写在 when，明确到日期和时刻可补 dueLocal（上海 YYYY-MM-DDTHH:mm）。",
     "实际动手时，把这项计划的编号填在 planId。需要调整时，planStatus 填 continue（继续）、finish（完成）或 interrupt（中断），缘由写在 planReason。",
     "阅读计划可以在 target 填 source 和已知的条目 id、分 P 页码 page。readingGoal 可选 discover、open、article、subtitles、frames、comments 或 read。",
   ].join("\n"),
@@ -35,7 +35,7 @@ export const activityHelp = {
     "接着做同一件作品时，在 work 里填它的 id，用 advance 记进展。新稿写在 draft，其他进展用 evidence 填已完成事项的编号，下次想做的写在 next。完成用 finish，暂时搁置用 shelve，拿回来用 resume。",
     'workHelp.evidence 列出记录编号 evidenceId、内容摘要和可用于的 actions，选中的 evidenceId 原样填进 work.evidence。例如 {"action":"work","work":{"action":"advance","id":"作品编号","evidence":"选中的 evidenceId"}}。想写感想可用 reflect 的 idea；文字作品的新稿用 work.draft。',
     '想先查某件作品的进度记录，可以发 {"action":"help","name":"work","work":{"id":"作品编号"}}，在下一轮 help.evidence 查看。',
-    "找作品用 work.action=browse，可填关键词 query，翻页用 offset。想一直惦记某件作品，可在外层填 focusWork 为作品编号，填 null 放下。",
+    "找作品用 work.action=browse，可填关键词 query，翻页用 offset。",
   ].join("\n"),
   journal: "journal 填 write 写一条、skip 跳过，或 habit 配 everyDays 设间隔（0 暂停）。",
   archive: "archive 填 kind（activity、dream），可用 query、date（上海 YYYY-MM-DD）、offset 查找。",
@@ -45,7 +45,7 @@ export const activityHelp = {
   site: '在 site 里填这次要做的操作。例如 {"action":"site","site":{"op":"catalog"}} 会给你组件目录。\n' + siteUsage,
   rename: "name 填新的站名。",
   revise: [
-    '改偏好用 name 选项目，value 写自己的想法。比如 {"action":"revise","name":"style","value":"想用淡蓝色画水面"}。还可选 persona、routine、reflection、writing，或用 skill-短名记下心得。',
+    "改偏好用 name 选 style、persona、routine、reflection 或 writing，value 写自己的想法。也可用 skill-短名记下心得。",
     "自制工具用 tool-短名，在 value.description 写用途，在 value.steps 按顺序列做法。读取用 read（source 填 bili 或 heybox，可加 query），取前几项用 take（count），拼接用 join（separator），配文用 caption（text），画画用 draw（idea）。在文字里用 $input 引用输入，$result 引用上一步的结果。",
   ].join("\n"),
   rollback: "name 填设定或工具名，撤回最近的修改。",

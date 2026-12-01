@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { one, stmt } from "../../../../db/connection";
 import { nextReads, finishRead } from "../../../../lib/media-bridge";
 import { hasQQ, qqToken } from "../../../../lib/qq/credentials";
+import { confirmQQDelivery } from "../../../../lib/qq/delivery";
 import { acceptQQ } from "../../../../lib/qq/inbox";
 import { input, json, same } from "../../../../lib/security";
 
@@ -46,6 +47,10 @@ export async function qqBridge(req: Request) {
     if (!r.ok) return json({ error: apiErrors.qqGateway }, 502);
     const { url } = await r.json<{ url: string }>();
     return json({ url, token });
+  }
+  if (b.action === "delivery-receipt") {
+    const confirmed=await confirmQQDelivery(b.id,b.peer,b.platformId);
+    return json({confirmed},confirmed?200:409);
   }
   if (b.action === "event") {
     await acceptQQ(b.event);

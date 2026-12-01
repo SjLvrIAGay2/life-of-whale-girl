@@ -30,7 +30,7 @@ export async function publicHome(previewSite?:import("../content/site").Site): P
     pins.art.length?all<Art>("SELECT id,title,made FROM drawings WHERE scope='public' AND id IN (SELECT value FROM json_each(?))",JSON.stringify(pins.art)):[],
     pins.posts.length?all<{day:string;body:string;made:number;sources:string}>("SELECT day,body,made,sources FROM daily_posts WHERE day IN (SELECT value FROM json_each(?))",JSON.stringify(pins.posts)):[],
   ]);
-  const current=activities.find(a=>a.id===state.currentActivity);
+  const current=activities.find(a=>a.id===state.currentActivity && a.until>Date.now());
   const inBed=!!state.inBed && state.bedVisibility!=="hidden" && state.sharing!=="hidden";
   const asleep=state.mode==="asleep" && (current?.kind==="sleep" || inBed);
   return {
@@ -84,8 +84,9 @@ export async function publicPage(params:URLSearchParams, forFeed=false) {
       AND (?='' OR EXISTS(SELECT 1 FROM work_steps s JOIN works w ON w.id=s.work WHERE w.id=? AND w.scope='public' AND w.state<>'hidden' AND s.art=d.id)) ORDER BY made DESC,id DESC LIMIT ? OFFSET ?`,query,month+"%",series,series,size+1,offset);
     home.more=home.art.length>size;home.art=home.art.slice(0,size);
   } else {
+    const { visibleWorkSteps } = await import("./works");
     const rows=await all<Omit<PublicPost,"sources"> & {sources:string}>(`SELECT day,made,body,sources FROM daily_posts p WHERE day LIKE ? AND (?='' OR day=?) AND (instr(body,?)>0 OR instr(sources,?)>0)
-      AND (?='' OR EXISTS(SELECT 1 FROM work_steps s JOIN works w ON w.id=s.work JOIN json_each(p.evidence) e ON e.value=s.evidence WHERE w.id=? AND w.scope='public' AND w.state<>'hidden'))
+      AND (?='' OR EXISTS(SELECT 1 FROM ${visibleWorkSteps} s JOIN works w ON w.id=s.work JOIN json_each(p.evidence) e ON e.value=s.evidence WHERE w.id=? AND w.scope='public' AND w.state<>'hidden'))
       ORDER BY day DESC LIMIT ? OFFSET ?`,month+"%",day,day,query,query,series,series,size+1,offset);
     home.posts=rows.slice(0,size).map(p=>({...p,sources:JSON.parse(p.sources)}));home.more=rows.length>size;
   }

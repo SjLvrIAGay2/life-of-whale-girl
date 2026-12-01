@@ -24,7 +24,7 @@ export async function handleGateway(payload, after) {
   }
   if (payload.action === "event") {
     await acceptQQ(payload.event);
-    after(2200);
+    after(0);
     return {};
   }
 }

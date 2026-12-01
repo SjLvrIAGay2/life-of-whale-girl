@@ -84,6 +84,11 @@ export async function acceptQQ(x: any) {
         if (await one("SELECT id FROM messages WHERE id=?", "qq:" + id)) return;
         const receivedAt = Date.now();
         const receipts=await messageReceiptWrites("qq:"+id,body);
+        const sent=typeof x.d.timestamp==="string" ? Date.parse(x.d.timestamp) : NaN;
+        if (Number.isFinite(sent))
+          receipts.push(stmt("UPDATE life_events SET detail=? WHERE id=? AND detail='' AND at=?",String(sent),"mail/qq:"+id,receivedAt));
+        if (typeof author.username==="string" && author.username.trim())
+          receipts.push(stmt("INSERT OR REPLACE INTO channel_state VALUES(?,?)","name/"+peer,author.username.trim().slice(0,40)));
         if (voice) {
           const heard = await hearQQVoice(voice);
           body = heard ? [body, heard].filter(Boolean).join("\n").slice(0, 6000) : [body, "〔这条语音没有听清〕"].filter(Boolean).join("\n");
@@ -121,11 +126,7 @@ export async function acceptQQ(x: any) {
         if(added.meta.changes && preference)
           await setContactPreferences(await identityFor(peer),preference).catch(()=>{});
         if (added.meta.changes && env.WHALE_SELF_HOSTED !== "1")
-          waitUntil(
-            import("./inbox-turn")
-              .then(({ replyToQQ }) => replyToQQ(peer))
-              .catch(() => {}),
-          );
+          waitUntil(import("../life/tick").then(({tick})=>tick()).then(()=>deliverQQ()));
       }
     }
   }

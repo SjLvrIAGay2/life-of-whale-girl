@@ -85,6 +85,13 @@
       "when": 1794956156033,
       "tag": "0011_cabin_objects",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1795731659466,
+      "tag": "0012_react_life",
+      "breakpoints": true
     }
   ]
 }

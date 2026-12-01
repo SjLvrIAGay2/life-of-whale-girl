@@ -16,8 +16,10 @@ async function residentCli(t) {
   await mkdir(join(dir, "data"));
   const file = join(dir, "data", "old.sqlite");
   function run(mode, input) {
+    const env = { ...process.env, WHALE_DB: file, WHALE_ORIGIN: "", WHALE_MIRROR_PRIVATE: "" };
+    delete env.WHALE_SELF_HOSTED;
     return spawnSync(process.execPath, [bundle, mode], {
-      env: { ...process.env, WHALE_SELF_HOSTED: "1", WHALE_DB: file, WHALE_ORIGIN: "", WHALE_MIRROR_PRIVATE: "" },
+      env,
       input, encoding: "utf8", timeout: 30000,
     });
   }

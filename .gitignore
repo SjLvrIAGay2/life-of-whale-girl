@@ -16,11 +16,6 @@
 !/.openai/
 !/.openai/hosting.json
 
-# 鲸鱼娘自主生活设计与编码交接
-!/docs/
-!/docs/whale-react-life-design.md
-!/docs/whale-react-life-prompt.md
-
 # 网站页面、路由和样式
 !/app/
 !/app/activity.tsx
@@ -122,22 +117,16 @@
 !/lib/media/heybox.ts
 !/lib/life/
 !/lib/life/turn.ts
-!/lib/life/mood.ts
-!/lib/life/action-schema.ts
 !/lib/life/memory-recall.ts
-!/lib/life/settings.ts
 !/lib/life/painting-queue.ts
-!/lib/life/bedroom.ts
-!/lib/life/chat-response.ts
-!/lib/life/inbox-turn.ts
-!/lib/life/choose-action.ts
 !/lib/life/tick.ts
-!/lib/life/plan-progress.ts
-!/lib/life/execute.ts
-!/lib/life/journal.ts
-!/lib/life/reading.ts
-!/lib/life/tool-actions.ts
-!/lib/life/object-action.ts
+!/lib/life/awake.ts
+!/lib/life/react-model.ts
+!/lib/life/react-tools.ts
+!/lib/life/life-events.ts
+!/lib/life/sleep-archive.ts
+!/lib/life/books.ts
+!/lib/life/life-actions.ts
 !/lib/cabin-furniture.ts
 !/lib/public-page.ts
 !/lib/promise-timing.ts
@@ -145,7 +134,6 @@
 !/lib/qq/credentials.ts
 !/lib/qq/webhook.ts
 !/lib/qq/pairing.ts
-!/lib/qq/inbox-turn.ts
 !/lib/qq/inbox.ts
 !/lib/qq/delivery.ts
 !/lib/studio/
@@ -276,6 +264,7 @@
 !/runtime/resident/mirror.mjs
 !/runtime/resident/clock.mjs
 !/runtime/resident/qq-gateway.mjs
+!/runtime/resident/qq-socket.mjs
 !/runtime/resident/http.mjs
 !/runtime/public-mirror.mjs
 
@@ -314,6 +303,8 @@
 !/tests/media-sources.test.mjs
 !/tests/resident-fixture.mjs
 !/tests/life-turn.test.mjs
+!/tests/life-morning.test.mjs
+!/tests/life-fixture.mjs
 !/tests/life-api.test.mjs
 !/tests/resident-migration.test.mjs
 !/tests/qq-delivery.test.mjs

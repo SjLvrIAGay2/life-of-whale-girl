@@ -95,6 +95,13 @@ export function migrateSchema(entryURL) {
       sqlite.exec("COMMIT");
     } catch(error) {sqlite.exec("ROLLBACK");throw error;}
   }
+  if (!sqlite.prepare("SELECT 1 FROM sqlite_master WHERE name='life_sessions'").get()) {
+    sqlite.exec("BEGIN IMMEDIATE");
+    try {
+      sqlite.exec(readFileSync(new URL("./drizzle/0012_react_life.sql",entryURL),"utf8"));
+      sqlite.exec("COMMIT");
+    } catch(error) {sqlite.exec("ROLLBACK");throw error;}
+  }
   return beforeMigration;
 }
 
