@@ -1,6 +1,13 @@
 # 默认忽略所有路径。新增业务文件时，在对应分组放行文件及其父目录。
 *
 
+# 忽略内容目录
+/docs/
+/dist/
+/outputs/
+/node_modules/
+/.weangler/
+
 # 仓库说明、依赖和构建配置
 !/.gitignore
 !/README.md
