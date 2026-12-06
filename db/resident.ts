@@ -4,16 +4,20 @@ import { dayOf, firstState, residentId, type State } from "../content/initial";
 import { batch, one, stmt } from "./connection";
 
 export async function house(now = Date.now()) {
-  await stmt(
-    "INSERT INTO resident(id,state,revision) VALUES (?,?,0) ON CONFLICT DO NOTHING",
-    residentId,
-    JSON.stringify(firstState(now)),
-  ).run();
-  const row = await one<{ state: string; revision: number }>(
-    "SELECT state,revision FROM resident WHERE id=?",
-    residentId,
-  );
-  return { state: JSON.parse(row!.state) as State, revision: row!.revision };
+  const read = () => one<{state:string;revision:number}>("SELECT state,revision FROM resident WHERE id=?",residentId);
+  let row = await read();
+  if (!row) {
+    await stmt("INSERT INTO resident(id,state,revision) VALUES (?,?,0) ON CONFLICT DO NOTHING",residentId,JSON.stringify(firstState(now))).run();
+    row = await read();
+  }
+  let state: State = JSON.parse(row!.state);
+  if (state.cabinIdVersion !== 2) {
+    const {migrateCabinData} = await import("../lib/cabin-migration");
+    await migrateCabinData();
+    row = await read();
+    state = JSON.parse(row!.state);
+  }
+  return {state,revision:row!.revision};
 }
 export async function currentOverrides(): Promise<Overrides | undefined> {
   const row = await one<{config: string | null}>("SELECT (state::jsonb#>'{config}') AS config FROM resident WHERE id=?", residentId);

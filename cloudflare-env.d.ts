@@ -15,6 +15,7 @@ declare namespace Cloudflare {
       toSilk(wave: Uint8Array): Promise<Uint8Array>;
     };
     WHALE_MODEL?: string;
+    WHALE_AWAKE_TOOLS?: "scene" | "legacy";
     WHALE_CONTEXT_WINDOW?: string;
     WHALE_OUTPUT_TOKENS?: string;
     WHALE_CONTEXT_MARGIN?: string;

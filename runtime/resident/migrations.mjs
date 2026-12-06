@@ -2,7 +2,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { all, one, query, transaction } from "../../db/connection";
 import { house, tickLock, unlock, commit } from "../../db/resident";
-import { initializeCabin } from "../../lib/cabin-store";
+import { migrateCabinData } from "../../lib/cabin-migration";
 import { upgradeExperience } from "../../lib/experience-migration";
 
 export async function migrateSchema(directory) {
@@ -25,22 +25,14 @@ export async function migrateSchema(directory) {
         await query("INSERT INTO whale_migrations(name,digest) VALUES(?,?)",[file,digest]);
       }
     }
+    await migrateCabinData();
     const ext = await one("SELECT extversion FROM pg_extension WHERE extname='vector'");
     if (ext?.extversion !== "0.6.0") throw Error("需要 pgvector 0.6.0");
   });
 }
 
 export async function migrateCabin() {
-  if(!await one("SELECT 1 FROM resident WHERE id='whale' AND (state->>'cabinVersion') IS DISTINCT FROM '1'")) return;
-  const token=await tickLock(Date.now());
-  if(!token) {
-    if(process.argv.includes("--migrate-only")) throw Error("常驻端仍在处理动作，稍后重试迁移");
-    return;
-  }
-  try {
-    const {state}=await house();
-    if(state.cabinVersion!==1) await commit(token,state,await initializeCabin(state));
-  } finally {await unlock(token);}
+  await migrateCabinData();
 }
 
 export async function migrateResidentState() {

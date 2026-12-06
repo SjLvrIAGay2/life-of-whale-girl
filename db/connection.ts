@@ -53,8 +53,18 @@ function parameters(sql: string) {
   let n = 0;
   return sql.replace(/'(?:''|[^'])*'|"(?:""|[^"])*"|\?/g, token => token === "?" ? "$" + ++n : token);
 }
-export function query(sql: string, args: unknown[] = []) {
-  return (active.getStore() ?? db()).query<QueryResultRow>(args.length ? parameters(sql) : sql, args);
+export function query(sql: string, args: unknown[] = []): Promise<pg.QueryResult<QueryResultRow>> {
+  const execute = () =>
+    (active.getStore() ?? db()).query<QueryResultRow>(args.length ? parameters(sql) : sql, args);
+  if (!/^\s*INSERT\s+INTO\s+(works|drawings|play_saves)\b/i.test(sql)) return execute();
+  return transaction(async () => {
+    const result = await execute();
+    if (result.rowCount) {
+      const { expandLinkedContents } = await import("../lib/cabin-store");
+      await expandLinkedContents();
+    }
+    return result;
+  });
 }
 export async function all<T = Record<string, unknown>>(sql: string, ...args: unknown[]): Promise<T[]> {
   return (await query(sql, args)).rows as T[];

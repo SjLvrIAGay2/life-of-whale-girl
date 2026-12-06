@@ -35,6 +35,7 @@ const result = z.object({
   resolved:z.object({id:z.string().regex(/^(?:BV[\da-zA-Z]{10}|ep[1-9]\d{0,15})$/),page:z.number().int().min(1).max(numbers.defaults.mediaPageMax).optional()}).optional(),
   filteredCount:z.number().int().nonnegative().optional(),
   nextPage:z.number().int().positive().optional(),
+  parts:z.array(z.object({page:z.number().int().positive(),title:z.string().max(160)})).max(100).optional(),
   nextOffset: z.number().int().nonnegative().optional(),
   atEnd: z.boolean().optional(),
   level: z.enum([

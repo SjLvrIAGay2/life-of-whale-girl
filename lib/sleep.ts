@@ -107,7 +107,7 @@ export async function beginSleep(state: State, at: number, visibility: SleepSess
   state.wakeAt=session.naturalAt;
   state.nextAt=state.wakeAt;
   state.mode="asleep";
-  state.inBed=true;
+  state.inBed=state.position?state.position.posture==="lying":true;
   state.bedVisibility=visibility;
   return true;
 }
@@ -118,14 +118,14 @@ export function wakeBody(state: State, at: number) {
   state.wakeAt=at;
   state.wokeAt=at;
   state.mode="awake";
-  state.inBed=true;
+  state.inBed=state.position?state.position.posture==="lying":true;
   state.bedVisibility=session.visibility;
   state.bedtimeMood=state.mood;
   const copy=texts.read(state.config);
   state.mood=moodAfterSleep(state.mood,copy.neutralMood);
   if (state.feeling && state.mood!==state.bedtimeMood)
     state.feeling=state.mood===copy.neutralMood?undefined:{...state.feeling,label:state.mood};
-  state.activity=copy.inBed;
+  state.activity=state.inBed?copy.inBed:copy.atHome;
 }
 
 export function isClockUpgrade(state: State) {

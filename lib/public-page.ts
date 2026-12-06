@@ -17,7 +17,7 @@ export async function publicHome(previewSite?:import("../content/site").Site): P
       "SELECT day,made,body,sources FROM daily_posts ORDER BY day DESC LIMIT ?", n.homePostCount,
     ),
     all<Art>(
-      "SELECT id,title,made FROM drawings WHERE scope='public' ORDER BY made DESC LIMIT ?", n.homeArtCount,
+      "SELECT id,title,made FROM visible_drawings WHERE scope='public' ORDER BY made DESC LIMIT ?", n.homeArtCount,
     ),
     publicRoom(),previewSite??publishedSite(),
   ]);
@@ -27,7 +27,7 @@ export async function publicHome(previewSite?:import("../content/site").Site): P
   const pins=siteBindings(site);
   const [activities,boundArt,boundPosts]=await Promise.all([
     publicActivities(state,pins.activities),
-    pins.art.length?all<Art>("SELECT id,title,made FROM drawings WHERE scope='public' AND id IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))",JSON.stringify(pins.art)):[],
+    pins.art.length?all<Art>("SELECT id,title,made FROM visible_drawings WHERE scope='public' AND id IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))",JSON.stringify(pins.art)):[],
     pins.posts.length?all<{day:string;body:string;made:number;sources:string}>("SELECT day,body,made,sources FROM daily_posts WHERE day IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))",JSON.stringify(pins.posts)):[],
   ]);
   const current=activities.find(a=>a.id===state.currentActivity && a.until>Date.now());
@@ -80,7 +80,7 @@ export async function publicPage(params:URLSearchParams, forFeed=false) {
   const allSeries=await all<{id:string;title:string}>("SELECT id,title FROM works WHERE scope='public' AND state<>'hidden' ORDER BY updated DESC");
   home.series=allSeries;
   if(type==="gallery") {
-    home.art=await all<Art>(`SELECT id,title,made FROM drawings d WHERE scope='public' AND strpos(title,?)>0 AND to_char(to_timestamp(made/1000.0) AT TIME ZONE 'Asia/Shanghai','YYYY-MM') LIKE ?
+    home.art=await all<Art>(`SELECT id,title,made FROM visible_drawings d WHERE scope='public' AND strpos(title,?)>0 AND to_char(to_timestamp(made/1000.0) AT TIME ZONE 'Asia/Shanghai','YYYY-MM') LIKE ?
       AND (?='' OR EXISTS(SELECT 1 FROM work_steps s JOIN works w ON w.id=s.work WHERE w.id=? AND w.scope='public' AND w.state<>'hidden' AND s.art=d.id)) ORDER BY made DESC,id DESC LIMIT ? OFFSET ?`,query,month+"%",series,series,size+1,offset);
     home.more=home.art.length>size;home.art=home.art.slice(0,size);
   } else {

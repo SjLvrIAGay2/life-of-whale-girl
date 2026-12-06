@@ -16,7 +16,7 @@ async function paint(t: Turn, scope: string, idea: string, style: string, work: 
   let previous: Uint8Array<ArrayBuffer> | undefined;
   if (baseArt) {
     const pic = await one<{ png: number[] | Uint8Array | null; svg: string }>(
-      "SELECT png,svg FROM drawings WHERE id=? AND scope IN ('public',?)",
+      "SELECT png,svg FROM visible_drawings WHERE id=? AND scope IN ('public',?)",
       baseArt,
       scope,
     );
@@ -100,7 +100,7 @@ export async function queuePainting(
   workId?: string,
   baseArt?: string,
 ) {
-  if (baseArt && !(await one("SELECT 1 FROM drawings WHERE id=? AND scope IN ('public',?)", baseArt, scope)))
+  if (baseArt && !(await one("SELECT 1 FROM visible_drawings WHERE id=? AND scope IN ('public',?)", baseArt, scope)))
     throw Error("当前创作范围没有这张参考图");
   if (workId) {
     if (

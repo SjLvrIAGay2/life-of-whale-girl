@@ -67,7 +67,7 @@ async function sleeper(now:number) {
   if (!row) return;
   const state:State=JSON.parse(row.state);
   if (state.mode!=="asleep" || !state.sleepId || Math.min(state.wakeAt,nextBell(state))<=now ||
-    await wakeLetter(state.wakePeer,state.sleepAt,now)!==undefined) return;
+    await wakeLetter(state.wakePeer,state.sleepAt,now,state)!==undefined) return;
   return state;
 }
 async function support(job:Job,proposal:Proposal,inputs:Material[],targets:Material[]) {

@@ -15,6 +15,7 @@ import {
   type Note,
 } from "./awake";
 import type { Fragment, SourceRefs } from "./context";
+import type { Mount } from "./tool-options";
 import { toolsFor } from "./react-tools";
 
 export const opening =
@@ -46,7 +47,7 @@ function present(row: LogRow, view: string): Message[] {
         {
           type: "function",
           id: action.call,
-          function: { name: action.name, arguments: JSON.stringify(action.args) },
+          function: { name: action.modelName ?? action.name, arguments: JSON.stringify(action.modelArgs ?? action.args) },
         },
       ],
     },
@@ -72,7 +73,7 @@ export function windowPolicy() {
 type RequestBody = {
   model: string;
   messages: Message[];
-  tools: ReturnType<typeof toolsFor>;
+  tools: ReturnType<typeof toolsFor> | Mount["tools"];
   max_tokens: number;
   tool_choice: "required";
   thinking: { type: "disabled" };
@@ -94,27 +95,43 @@ export function prepareRequest(
   rows: LogRow[],
   additions: Sense[],
   at: number,
+  mount?: Mount,
 ) {
   const life = state.life!;
   const { budget, output } = windowPolicy();
   const messages: Message[] = [{ role: "system", content: persona + "\n" + opening }];
   const messageRefs: SourceRefs[] = [{}];
-  const messageFragments: (Fragment[]|null)[] = [null];
+  const messageFragments: (Fragment[] | null)[] = [null];
   for (const row of rows) {
     const data = JSON.parse(row.data);
-    for (const msg of present(row,life.scope)) {
+    for (const msg of present(row, life.scope)) {
       messages.push(msg);
-      messageFragments.push(msg.role!=="assistant" && canSee(life.scope,data.resultScope??row.scope) ? data.fragments??null : null);
-      messageRefs.push((msg.role==="assistant" ? data.callRefs : canSee(life.scope,data.resultScope ?? row.scope) ? data.refs : undefined) ?? {});
+      messageFragments.push(
+        msg.role !== "assistant" && canSee(life.scope, data.resultScope ?? row.scope)
+          ? (data.fragments ?? null)
+          : null,
+      );
+      messageRefs.push(
+        (msg.role === "assistant"
+          ? data.callRefs
+          : canSee(life.scope, data.resultScope ?? row.scope)
+            ? data.refs
+            : undefined) ?? {},
+      );
     }
   }
-  messageFragments.push(...additions.map(s=>s.note.fragments??null),null);
-  messageRefs.push(...additions.map(s => s.note.refs ?? {}), {});
+  if (mount) {
+    messages.push({ role: "user", content: mount.text });
+    messageRefs.push(mount.refs);
+    messageFragments.push(null);
+  }
+  messageFragments.push(...additions.map((s) => s.note.fragments ?? null), null);
+  messageRefs.push(...additions.map((s) => s.note.refs ?? {}), {});
   for (const sense of additions) messages.push({ role: "user", content: sense.note.text });
   const body: RequestBody = {
     model: env.WHALE_MODEL || texts.defaults.modelName,
     messages,
-    tools: toolsFor(life.scope),
+    tools: mount?.tools ?? toolsFor(life.scope),
     max_tokens: output,
     tool_choice: "required",
     thinking: { type: "disabled" },
@@ -133,7 +150,24 @@ export function prepareRequest(
     }
     ratio = next;
   }
-  return { body, messageRefs, messageFragments, ratio, input: estimateInput(body), current: current.content! };
+  const baseline = toolsFor(life.scope);
+  const toolMetrics = {
+    policy: life.policy ?? "legacy",
+    count: body.tools.length,
+    bytes: Buffer.byteLength(JSON.stringify(body.tools), "utf8"),
+    shadow: mount?.shadow,
+    originalCount: baseline.length,
+    originalBytes: Buffer.byteLength(JSON.stringify(baseline), "utf8"),
+  };
+  return {
+    body,
+    messageRefs,
+    messageFragments,
+    ratio,
+    input: estimateInput(body),
+    current: current.content!,
+    toolMetrics,
+  };
 }
 export async function ask(body: RequestBody, received?: (response: unknown) => Promise<void>): Promise<Choice> {
   if (!env.WHALE_DEEPSEEK_API_KEY) throw Error("尚未配置清醒模型密钥");
@@ -154,7 +188,7 @@ export async function ask(body: RequestBody, received?: (response: unknown) => P
       usage?: Meter;
       choices?: {
         finish_reason: string;
-        message?: { tool_calls?: { type: string; function?: { name: string; arguments: string } }[] };
+        message?: { tool_calls?: { id?:string;type: string; function?: { name: string; arguments: string } }[] };
       }[];
     };
     try { result=JSON.parse(rawBody); }
@@ -176,6 +210,6 @@ export async function ask(body: RequestBody, received?: (response: unknown) => P
       throw Error("模型返回了当前视图以外的工具调用");
     const args = JSON.parse(raw);
     if (!args || Array.isArray(args) || typeof args !== "object") throw Error("工具参数不是对象");
-    return { name, args };
+    return { name, args,call:calls[0].id };
   });
 }

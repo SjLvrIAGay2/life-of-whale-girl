@@ -36,7 +36,13 @@ export type State = {
   name: string;
   mode: "awake" | "asleep";
   life?: import("../lib/life/awake").Awake;
-  place?: "bed" | "desk";
+  place?: "bed" | "desk" | "room";
+  position?: { x: number; y: number; posture: "standing" | "seated" | "lying"; supportId?: string };
+  storagePoint?: { x: number; y: number };
+  cabinIdVersion?: 2;
+  deviceScreens?: Record<string, { app: string; version: number; shortcuts?: Record<string, string[]> }>;
+  appPages?: import("../lib/life/app-pages").AppPages;
+  deviceLocations?: Record<string, { x: number; y: number }>;
   wakePeer?: string;
   wakeAt: number;
   nextAt: number;
@@ -86,7 +92,7 @@ export function firstState(now: number): State {
     activity: texts.defaults.atHome,
     lastAction: null,
     room: (["bed", "desk", "computer", "alarm"] as const).map((kind) => ({
-      id: kind,
+      id: kind + "-1",
       kind,
       x: furniture[kind].x,
       y: furniture[kind].y,

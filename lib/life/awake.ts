@@ -21,10 +21,19 @@ export type Pause = {
   after?: string;
   afterScope?: string;
   eventAfter?: number;
+  screen?: {device:string;app:string;scope:string;stamp:string;page:string};
+  alarmDue?: number;
 };
 export type Awake = {
   id: string;
   scope: string;
+  policy?: "scene" | "legacy";
+  area?: string;
+  section?: string;
+  target?: string;
+  device?: string;
+  toolPage?: number;
+  optionPage?: {entry:string;page:number};
   ratio: number;
   turns: number;
   pause?: Pause;
@@ -39,17 +48,19 @@ export type Evidence = {
   category?: string;
   learn?: boolean;
 };
-export type Note = { text: string; memory?: Evidence; atHome?: boolean; refs?: SourceRefs; fragments?: Fragment[]; callRefs?: SourceRefs; turn?: number; attempt?: number; perception?: boolean; perceivedText?:string; hintTarget?:string };
-export type Choice = { name: string; args: Record<string, unknown> };
+export type Candidate = {kind:string;id:string;label:string;scope?:string;refs?:SourceRefs;page?:number;event?:string;work?:string;state?:string;type?:string;device?:string;app?:string};
+export type Note = { candidates?:Candidate[]; text: string; memory?: Evidence; atHome?: boolean; refs?: SourceRefs; fragments?: Fragment[]; callRefs?: SourceRefs; turn?: number; attempt?: number; perception?: boolean; perceivedText?:string; hintTarget?:string };
+export type Choice = { call?:string; name: string; args: Record<string, unknown> };
 export type Receipt = Note & {
   scope?: string;
   ref?: string;
   query?: boolean;
   status?: NonNullable<State["lastAction"]>["status"];
 };
-export type ActionLog = Choice & Receipt & { call: string; resultScope: string };
+export type ActionLog = Choice & Receipt & { modelName?:string;modelArgs?:Choice["args"]; call: string; resultScope: string };
 export type LogRow = { seq: number; at: number; kind: "sense" | "turn" | "end"; scope: string; data: string };
-export type Acting = Turn & { life: Awake; clock: () => number };
+export type MediaRead=(q:import("../media/reading").ReadRequest)=>Promise<import("../media/reading").Observation>;
+export type Acting = Turn & { mediaRead?:MediaRead; life: Awake; clock: () => number };
 export const local = (at: number) => shanghaiDate(at).replace("T", " ");
 export const hhmm = (at: number) => local(at).slice(-5);
 export const peerOf = (scope: string) => (scope.startsWith("chat:") ? scope.slice(5) : undefined);

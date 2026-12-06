@@ -54,9 +54,10 @@ export async function seal(
   delete state.sleepSession;
   await beginSleep(state, now, state.sharing ?? "detail");
   if (reason === "overwork") state.sleepSession!.learn = false;
-  state.place = "bed";
+
   state.sleepId = life.id;
-  record(t, { kind: "sleep", description: "在床上睡觉。" });
+  record(t, { kind: "sleep", description: state.inBed?"在床上睡觉。":"在原处睡着了。" });
+  for(const screen of Object.values(state.deviceScreens??{})){screen.app="locked"; screen.version++;}
   delete state.life;
 }
 

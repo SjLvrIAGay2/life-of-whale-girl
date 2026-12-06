@@ -65,6 +65,7 @@
 !/lib/activity-instructions.ts
 !/lib/atelier.ts
 !/lib/cabin-behavior.ts
+!/lib/cabin-migration.ts
 !/lib/cabin-model.ts
 !/lib/cabin-space.ts
 !/lib/cabin-store.ts
@@ -133,6 +134,14 @@
 !/lib/life/cues.ts
 !/lib/life/react-model.ts
 !/lib/life/react-tools.ts
+!/lib/life/physical.ts
+!/lib/life/scene-tools.ts
+!/lib/life/mounted-tools.ts
+!/lib/life/app-pages.ts
+!/lib/life/media-tools.ts
+!/lib/life/site-tools.ts
+!/lib/life/tool-options.ts
+!/lib/life/scene-actions.ts
 !/lib/life/life-events.ts
 !/lib/life/sleep-archive.ts
 !/lib/life/books.ts
@@ -270,6 +279,7 @@
 !/runtime/website.tsx
 !/runtime/resident/
 !/runtime/resident/migrations.mjs
+!/runtime/resident/awake-report.mjs
 !/runtime/resident/import-save.mjs
 !/runtime/resident/health.mjs
 !/runtime/resident/mirror.mjs

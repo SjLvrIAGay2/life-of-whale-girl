@@ -1,15 +1,16 @@
+import { env } from "cloudflare:workers";
 import type { Statement } from "../../db/connection";
 import { createHash } from "node:crypto";
 import { initialSelf, residentId, type State } from "../../content/initial";
-import { all, one, stmt } from "../../db/connection";
+import { all, one, stmt, transaction, query } from "../../db/connection";
 import { commit, house, tickLock, unlock } from "../../db/resident";
 import { currentSetting } from "../../db/settings";
 import { actionProblem } from "../diagnostics";
 import { endActivity } from "../activities";
-import { initializeCabin } from "../cabin-store";
 import { nextBell, wakeBody } from "../sleep";
 import {
   accrue,
+  canSee,
   drowsiness,
   history,
   hhmm,
@@ -31,7 +32,14 @@ import {
   schedulePromises,
   wakeLetter,
 } from "./life-events";
-import { act } from "./life-actions";
+import { loadCabin } from "../cabin-store";
+import { Physical, initializePosition } from "./physical";
+import { mountScene } from "./scene-tools";
+import { runScene } from "./scene-actions";
+import { readOnDevice } from "./media-tools";
+import type { ReadRequest, Observation } from "../media/reading";
+import { resolveChoice } from "./tool-options";
+import { stack, pageVersion, restorePages } from "./app-pages";
 import { finishReading } from "./books";
 import { beginAttempt, combineRefs, fence, frame } from "./context";
 import { ask, opening, prepareRequest, windowPolicy } from "./react-model";
@@ -39,43 +47,43 @@ import { cancelSleepReview, perceptionHint } from "./associations";
 import { timeMemory } from "../telemetry";
 import { seal } from "./sleep-archive";
 
-async function open(
-  state: State,
-  at: number,
-  cause: string,
-  writes: Statement[],
-  wakeMemory?: Evidence,
-) {
+async function open(state: State, at: number, cause: string, writes: Statement[], wakeMemory?: Evidence) {
   const life: Awake = {
     id: crypto.randomUUID(),
     scope: "self",
+    policy: env.WHALE_AWAKE_TOOLS === "legacy" ? "legacy" : "scene",
     turns: 0,
     ratio: 0,
     queries: [],
     unchanged: 0,
   };
   state.life = life;
-  state.place ??= "bed";
-  state.inBed = state.place === "bed";
+
   state.nextAt = at;
   state.lastAction = null;
   delete state.lastActionScope;
   const persona = (await currentSetting("persona"))?.value || initialSelf;
   writes.push(
     stmt("INSERT INTO life_sessions(id,opened,persona) VALUES(?,?,?)", life.id, at, persona),
-    frame(life.id,"prompt","body",at,0,0,{system:persona+"\n"+opening}),
+    frame(life.id, "prompt", "body", at, 0, 0, { system: persona + "\n" + opening }),
     log(life.id, at, "sense", "body", {
       text:
         local(at) +
         " · " +
         cause +
         "。你在" +
-        (state.inBed ? "床边，枕旁放着平板" : "书桌前") +
+        (state.inBed ? "床上" : state.place === "desk" ? "书桌前" : "小屋里") +
         "，这是这次清醒的开始。",
       memory: wakeMemory,
     }),
   );
-  const cares = await all<{ content_version:number; id: string; scope: string; body: string; due: number | null }>(
+  const cares = await all<{
+    content_version: number;
+    id: string;
+    scope: string;
+    body: string;
+    due: number | null;
+  }>(
     `SELECT id,scope,body,due,content_version FROM available_memories WHERE kind='promise'
     AND hidden=0 AND resolved=0 AND (due IS NULL OR due<=?) ORDER BY due IS NULL,abs(due-?),made DESC LIMIT 3`,
     at + 86400000,
@@ -85,7 +93,18 @@ async function open(
     const who = c.scope.startsWith("chat:") ? c.scope.slice(5) : "自己";
     writes.push(
       log(life.id, at, "sense", "self", {
-        refs: who==="自己" ? {["memory:"+c.id]:c.content_version} : {},
+        candidates:
+          who === "自己"
+            ? [
+                {
+                  kind: "promise",
+                  id: c.id,
+                  label: c.body.slice(0, 60),
+                  refs: { ["memory:" + c.id]: c.content_version },
+                },
+              ]
+            : [{ kind: "peer", id: who, label: who }],
+        refs: who === "自己" ? { ["memory:" + c.id]: c.content_version } : {},
         text:
           "想起和" +
           who +
@@ -106,8 +125,10 @@ function ring(state: State, at: number, writes: Statement[]) {
     delete state.alarms![id];
     writes.push(
       stmt(
-        "INSERT INTO life_events(id,kind,ref,scope,at) VALUES(?,'alarm',?,'body',?) ON CONFLICT DO NOTHING",
+        "INSERT INTO life_events(id,kind,ref,scope,at) SELECT ?,'alarm',?,'body',? WHERE NOT EXISTS (SELECT 1 FROM life_events WHERE kind='alarm' AND ref=? AND at=?) ON CONFLICT DO NOTHING",
         "alarm/" + id + "/" + due,
+        id,
+        due,
         id,
         due,
       ),
@@ -118,15 +139,27 @@ function ring(state: State, at: number, writes: Statement[]) {
 function stepResult(state: State, status: string) {
   return { status, next: Math.min(state.nextAt, nextBell(state)), session: state.life?.id ?? null };
 }
-async function projected(t: Acting, at: number) {
-  const events = t.life.pause ? [] : await pendingSenses(t.state, at);
-  const persona = await one<{ persona: string }>("SELECT persona FROM life_sessions WHERE id=?", t.life.id);
-  const request = prepareRequest(t.state, persona!.persona, await history(t.life.id), events, at);
-  return { events, ...request };
+export async function projectAwakeRequest(t: Acting, at: number, seed = "estimate") {
+  return transaction(async () => {
+    const { state } = await house(at);
+    if (state.life?.id !== t.life.id || state.life.turns !== t.life.turns) throw Error("清醒现场已经变化");
+    t = { ...t, state, life: state.life };
+    await restorePages(t.state);
+    const cabin = await loadCabin(t.state);
+    initializePosition(cabin, state);
+    const physical = new Physical(cabin, state);
+    const events = t.life.pause ? [] : await pendingSenses(t.state, at, physical);
+    const rows = await history(t.life.id);
+    const mount = await mountScene(t, physical, rows, events, seed, seed !== "estimate");
+    const persona = await one<{ persona: string }>("SELECT persona FROM life_sessions WHERE id=?", t.life.id);
+    const request = prepareRequest(t.state, persona!.persona, rows, events, at, mount);
+    return { events, mount, ...request };
+  }, true);
 }
+
 async function advancePause(t: Acting) {
   const p = t.life.pause!;
-  const signal = await matchPause(p, t.now, t.state.place);
+  const signal = await matchPause(p, t.now, t.state);
   const bell = p.kind !== "reading" && nextBell(t.state) <= t.now ? nextBell(t.state) : Infinity;
   const matched = Math.min(bell, signal ?? Infinity);
   const end = Math.min(matched, p.until);
@@ -149,8 +182,21 @@ async function advancePause(t: Acting) {
   }
   let note: Note;
   if (p.kind === "reading") {
-    note = await finishReading(t);
-    if (p.after)
+    const physical = new Physical(await loadCabin(t.state), t.state),
+      s = p.screen;
+    const dev = s && physical.devices().find((i) => i.id === s.device);
+    const app = s && dev && physical.apps(dev).find((i) => i.id === s.app);
+    const valid =
+      !s ||
+      (dev &&
+        app &&
+        t.life.scope === s.scope &&
+        t.life.device === s.device &&
+        t.state.deviceScreens?.[s.device]?.app === s.app &&
+        physical.stamp(dev, app) + String(t.state.deviceScreens?.[s.device]?.version) === s.stamp &&
+        pageVersion(stack(t.state, s.device, s.app).at(-1)) === s.page);
+    note = valid ? await finishReading(t) : { text: "这段阅读因设备或页面变化中断，书签保留在上一段末。" };
+    if (p.after && note.perception)
       t.writes.push(
         log(t.life.id, t.now, "sense", p.afterScope!, { text: "到了段尾，想起刚才留的事：" + p.after }),
       );
@@ -180,7 +226,7 @@ async function advancePause(t: Acting) {
   }
   note.memory ??= { kind: "event" };
   t.writes.push(log(t.life.id, t.now, "sense", p.scope, note));
-  if (note.perception && t.life.scope===p.scope) await perceptionHint(t,note,p.scope);
+  if (note.perception && t.life.scope === p.scope) await perceptionHint(t, note, p.scope);
   // A finished passage cannot keep costing attention while the process is offline.
   if (t.now > checkedAt) {
     p.kind = "wait";
@@ -211,15 +257,15 @@ export async function tick(clock: () => number = Date.now) {
   );
   try {
     let { state } = await house(start);
+    initializePosition(await loadCabin(state), state);
     const writes: Statement[] = [];
-    if (state.cabinVersion !== 1) writes.push(...(await initializeCabin(state)));
     await schedulePromises(start).run();
     const save = async () => {
-      const committed=commit(lock,state,writes.splice(0),true);
-      await (state.mode==="asleep"?timeMemory("seal",committed):committed);
+      const committed = commit(lock, state, writes.splice(0), true);
+      await (state.mode === "asleep" ? timeMemory("seal", committed) : committed);
     };
     if (state.mode === "asleep") {
-      const mail = await wakeLetter(state.wakePeer, state.sleepAt, start);
+      const mail = await wakeLetter(state.wakePeer, state.sleepAt, start, state);
       const due = Math.min(state.wakeAt, nextBell(state), mail ?? Infinity);
       if (due > start) return stepResult(state, "sleeping");
       const category = due === nextBell(state) ? "alarm_wake" : due === mail ? "friend_wake" : "natural_wake";
@@ -231,7 +277,12 @@ export async function tick(clock: () => number = Date.now) {
             : "你自然醒来";
       ring(state, due, writes);
       cancelSleepReview(state.sleepId);
-      writes.push(stmt("UPDATE memory_tasks SET status='ready',token=NULL,lease_until=NULL WHERE sleep_id=? AND kind='associate' AND status='leased'",state.sleepId??null));
+      writes.push(
+        stmt(
+          "UPDATE memory_tasks SET status='ready',token=NULL,lease_until=NULL WHERE sleep_id=? AND kind='associate' AND status='leased'",
+          state.sleepId ?? null,
+        ),
+      );
       wakeBody(state, due);
       delete state.wakePeer;
       endActivity({ state, now: due, writes });
@@ -258,125 +309,375 @@ export async function tick(clock: () => number = Date.now) {
     }
     accrue(state, start);
     await save();
-    const input = await projected(t, start);
+    const seed = crypto.randomUUID();
+    const input = await projectAwakeRequest(t, start, seed);
     t.life.ratio = input.ratio;
     if (input.ratio >= 1) {
       await seal(t, "overwork", { input: input.input, budget: windowPolicy().budget });
       await save();
       return stepResult(state, "asleep");
     }
-    const turn = t.life.turns+1;
+    const turn = t.life.turns + 1;
     const requestRefs = combineRefs(input.messageRefs);
-    const attempt = await beginAttempt(t.life.id,t.life.scope,start,turn,input.body,input.messageRefs,input.messageFragments,
-      {...windowPolicy(),estimatedInput:input.input});
+    const attempt = await beginAttempt(
+      t.life.id,
+      t.life.scope,
+      start,
+      turn,
+      input.body,
+      input.messageRefs,
+      input.messageFragments,
+      { ...windowPolicy(), estimatedInput: input.input, tools: input.toolMetrics },
+      input.mount.options,
+    );
     let choice;
     try {
-      choice = await ask(input.body, async response => {
-        await frame(t.life.id,"response",t.life.scope,clock(),turn,attempt,response,requestRefs).run();
+      choice = await ask(input.body, async (response) => {
+        await transaction(async () => {
+          const active = await one("SELECT 1 FROM life_sessions WHERE id=? AND ended IS NULL", t.life.id);
+          if (!active) return;
+          const valid = await one<{ ok: boolean }>(
+            "SELECT refs_current(?::jsonb) ok",
+            JSON.stringify(requestRefs),
+          );
+          await frame(
+            t.life.id,
+            "response",
+            t.life.scope,
+            clock(),
+            turn,
+            attempt,
+            valid?.ok ? response : { redacted: true },
+            valid?.ok ? requestRefs : {},
+          ).run();
+        });
       });
-      writes.push(fence(requestRefs));
     } catch (error) {
-      writes.push(frame(t.life.id,"error",t.life.scope,clock(),turn,attempt,{error:actionProblem(error)}));
-      state.nextAt = clock() + 30000;
-      await save();
+      await transaction(async () => {
+        const update = await stmt(
+          `UPDATE resident SET state=jsonb_set(state,'{nextAt}',to_jsonb(?::bigint)),revision=revision+1
+          WHERE id=? AND lease=? AND state#>>'{life,id}'=? AND (state#>>'{life,turns}')::integer=?`,
+          clock() + 30000,
+          residentId,
+          lock,
+          t.life.id,
+          turn - 1,
+        ).run();
+        if (update.changes)
+          await frame(t.life.id, "error", t.life.scope, clock(), turn, attempt, {
+            error: actionProblem(error),
+          }).run();
+      });
       throw error;
     }
-    // Only observations actually delivered to the model become perceived facts.
-    for (const e of input.events) writes.push(log(t.life.id, start, "sense", e.scope, e.note));
-    writes.push(
-      ...acknowledgeEvents(input.events, t.life.id, start),
-      log(t.life.id, start, "sense", t.life.scope, { text: input.current }),
+    const previousScope = t.life.scope,
+      session = t.life.id;
+    const inboxEvents = input.mount.options.filter(
+      (o) => o.entry === "open_letter" && typeof o.data.event === "string",
     );
-    await save();
-    t.now = Math.max(start, clock());
-    accrue(state, t.now);
-    const previousScope = t.life.scope;
-    const candidate = structuredClone(state);
-    const action: Acting = { state: candidate, life: candidate.life!, now: t.now, clock, writes: [], newMem: [] };
-    let result: Receipt;
-    let failed = false;
-    try {
-      result = await act(action, choice);
-      state = t.state = candidate;
-      t.life = action.life;
-      writes.push(...action.writes);
-    } catch (error) {
-      failed = true;
-      result = { text: "工具未执行：" + actionProblem(error), status: "failed", query: true };
-    }
-    t.now = Math.max(t.now, clock());
-    const scope = result.scope ?? previousScope;
-    const data = {
-      ...choice,
-      ...result,
-      resultScope: scope,
-      call: "call_" + crypto.randomUUID().replaceAll("-", ""),
-    };
-    const callRefs = requestRefs;
-    const refs = result.refs ?? (scope===previousScope ? callRefs : {});
-    writes.unshift(fence(callRefs), fence(refs));
-    writes.push(log(t.life.id,t.now,"turn",previousScope,{...data,refs,callRefs,turn,attempt}));
-    if (choice.name==="send_qq" && result.status==="queued") {
-      writes.push(stmt(`INSERT INTO outgoing_sources SELECT ?,key,value::int FROM jsonb_each_text(?::jsonb)
-        ON CONFLICT DO NOTHING`,result.ref,JSON.stringify(callRefs)));
-    }
-    const perception=result.perception?result:input.events.filter(e=>e.note.perception && e.scope===scope).at(-1)?.note;
-    if (perception) await perceptionHint(t,perception,previousScope);
-    if (!failed) {
-      state.lastAction = {
-        action: choice.name,
-        made: t.now,
-        status: result.status ?? (t.life.pause ? "started" : "done"),
-        summary: result.text.slice(0, 240),
-        ref: result.ref,
-      };
-      state.lastActionScope = scope;
-    }
-    t.life.turns++;
-    if (input.events.length || !result.query) {
-      t.life.queries = [];
-      t.life.unchanged = 0;
-    }
-    if (result.query && !t.life.pause) {
-      const sig = createHash("sha256")
-        .update(JSON.stringify([scope, choice.name, result.text]))
-        .digest("hex");
-      t.life.unchanged = t.life.queries.includes(sig) ? t.life.unchanged + 1 : 0;
-      t.life.queries = [...t.life.queries.slice(-11), sig];
-      if (t.life.unchanged >= 2) {
-        const water = await one<{ seq: number }>(
-          "SELECT coalesce(max(ordinal),0) AS seq FROM life_events WHERE noticed IS NOT NULL",
-        );
-        t.life.pause = {
-          kind: "idle",
-          scope: t.life.scope,
-          start: t.now,
-          until: t.now + 5 * minute,
-          eventAfter: water!.seq,
-        };
-        state.nextAt = t.life.pause.until;
-        writes.push(
-          log(t.life.id, t.now, "sense", "body", {
-            text: "反复查看没有新进展，小屋将在状态变化或五分钟后提醒你。",
-          }),
-        );
+    let perceptionProblem: unknown;
+    if (input.events.length || inboxEvents.length) {
+      try {
+        await transaction(async () => {
+          const owner = await one<{ state: string; lease: string }>(
+            "SELECT state,lease FROM resident WHERE id=? FOR UPDATE",
+            residentId,
+          );
+          const world: State = JSON.parse(owner!.state);
+          const latest = await one<{ n: number }>(
+            "SELECT max(attempt_no) n FROM life_context_frames WHERE session_id=? AND turn_no=? AND kind='request'",
+            session,
+            turn,
+          );
+          if (
+            owner?.lease !== lock ||
+            world.life?.id !== session ||
+            world.life.scope !== previousScope ||
+            world.life.turns + 1 !== turn ||
+            latest?.n !== attempt
+          )
+            throw Error("该次请求已过期");
+          await fence(requestRefs).run();
+          resolveChoice(input.mount.options, choice);
+          const cabin = await loadCabin(world);
+          initializePosition(cabin, world);
+          await restorePages(world);
+          const physical = new Physical(cabin, world);
+          const visible = await pendingSenses(world, start, physical);
+          if (input.events.some((e) => !visible.some((s) => s.id === e.id && s.sound === e.sound)))
+            throw Error("原先的通知已不可感知");
+          if (inboxEvents.length) {
+            const probe: Acting = {
+              state: world,
+              life: world.life,
+              now: start,
+              clock,
+              writes: [],
+              newMem: [],
+            };
+            const fresh = await mountScene(probe, physical, await history(session), input.events, seed);
+            for (const o of inboxEvents) {
+              if (
+                fresh.options.some(
+                  (i) => i.entry === "open_letter" && i.data.event === o.data.event && i.stamp === o.stamp,
+                )
+              )
+                await acknowledgeEvents([{ id: String(o.data.event) }], session, start)[0].run();
+            }
+          }
+          for (const e of input.events) {
+            await acknowledgeEvents([e], session, start)[0].run();
+            await log(session, start, "sense", e.scope, { ...e.note, turn, attempt }).run();
+          }
+        });
+      } catch (error) {
+        perceptionProblem = error;
       }
     }
-    if (!t.life.pause) state.nextAt = t.now + 1000;
-    await save();
+    const reads = new Map<string, Observation>();
+    let readProblem: unknown;
+    try {
+      if (perceptionProblem) throw perceptionProblem;
+      const { option, args } = resolveChoice(input.mount.options, choice);
+      if (option.entry.startsWith("bili_") || option.entry.startsWith("heybox_")) {
+        // Fetch outside the write transaction so a desk bridge, a withdrawal, or an operator
+        // can make progress. Replay these exact observations after rechecking the frozen option.
+        await fence(requestRefs).run();
+        const world = structuredClone((await house()).state);
+        if (world.life?.id !== session || world.life.scope !== previousScope) throw Error("现场已变化");
+        const probe: Acting = {
+          state: world,
+          life: world.life!,
+          clock,
+          now: clock(),
+          writes: [],
+          newMem: [],
+        };
+        const c = await loadCabin(world);
+        initializePosition(c, world);
+        await restorePages(probe.state);
+        const physical = new Physical(c, world);
+        const fresh = await mountScene(probe, physical, await history(session), input.events, seed);
+        if (JSON.stringify(resolveChoice(fresh.options, choice).option) !== JSON.stringify(option))
+          throw Error("所选对象已变化");
+        probe.mediaRead = async (q) => {
+          const value = await readOnDevice(probe, q);
+          reads.set(JSON.stringify(q), value);
+          return value;
+        };
+        await runScene(probe, physical, option, args);
+      }
+    } catch (error) {
+      readProblem = error;
+    }
+    const savedRead = async (q: ReadRequest) => {
+      const observed = reads.get(JSON.stringify(q));
+      if (!observed) throw Error("资料或书签在读取期间已变化");
+      return observed;
+    };
+    const acted = await transaction(async () => {
+      const saved = await one<{ data: string }>(
+        "SELECT data FROM life_log WHERE session=? AND kind='turn' AND (data->>'turn')::integer=?",
+        session,
+        turn,
+      );
+      if (saved) {
+        const original = JSON.parse(saved.data);
+        const current = (await house()).state;
+        const text = canSee(current.life?.scope ?? "self", original.resultScope)
+          ? original.text
+          : "这轮动作已提交。";
+        return { replay: text as string };
+      }
+      const owner = await one<{ state: string; lease: string }>(
+        "SELECT state,lease FROM resident WHERE id=? FOR UPDATE",
+        residentId,
+      );
+      const fresh: State = JSON.parse(owner!.state);
+      const active = await one<{ n: number }>(
+        "SELECT max(attempt_no) n FROM life_context_frames WHERE session_id=? AND turn_no=? AND kind='request'",
+        session,
+        turn,
+      );
+      if (
+        owner?.lease !== lock ||
+        fresh.life?.id !== session ||
+        fresh.life.turns + 1 !== turn ||
+        active?.n !== attempt
+      )
+        return false;
+      state = t.state = fresh;
+      t.life = fresh.life;
+      t.life.ratio = input.ratio;
+      t.now = Math.max(start, clock());
+      accrue(state, t.now);
+      let result: Receipt,
+        business = { name: choice.name, args: choice.args };
+      let failed = false,
+        sourcesValid = false,
+        perceived = false;
+      try {
+        await query("SAVEPOINT perceive");
+        if (t.life.scope !== previousScope) throw Error("受众已变化");
+        await fence(requestRefs).run();
+        sourcesValid = true;
+        const selected = resolveChoice(input.mount.options, choice);
+        const cabin = await loadCabin(state);
+        const candidate = structuredClone(state);
+        const action: Acting = {
+          mediaRead: savedRead,
+          state: candidate,
+          life: candidate.life!,
+          now: t.now,
+          clock,
+          writes: [],
+          newMem: [],
+        };
+        initializePosition(cabin, candidate);
+        await restorePages(action.state);
+        const physical = new Physical(cabin, candidate);
+        if (perceptionProblem) throw perceptionProblem;
+        const freshMount = await mountScene(action, physical, await history(session), input.events, seed);
+        const current = resolveChoice(freshMount.options, choice);
+        if (JSON.stringify(selected.option) !== JSON.stringify(current.option))
+          throw Error("所选对象、位置或页面已变化");
+        await log(session, start, "sense", previousScope, { text: input.current }).run();
+        perceived = true;
+        await query("SAVEPOINT action");
+        try {
+          if (readProblem) throw readProblem;
+          const outcome = await runScene(action, physical, current.option, current.args);
+          result = outcome.result;
+          business = outcome.business;
+          await fence(result.refs ?? {}).run();
+          for (const w of action.writes) await w.run();
+          state = t.state = candidate;
+          t.life = action.life;
+        } catch (error) {
+          await query("ROLLBACK TO SAVEPOINT action");
+          throw error;
+        }
+      } catch (error) {
+        if (!perceived) await query("ROLLBACK TO SAVEPOINT perceive");
+        failed = true;
+        result = {
+          text:
+            "工具未执行：" +
+            (t.life.scope !== previousScope
+              ? "受众已变化"
+              : sourcesValid
+                ? actionProblem(error)
+                : "所见来源已变化"),
+          status: "failed",
+          query: true,
+        };
+      }
+      t.now = Math.max(t.now, clock());
+      const scope = result.scope ?? t.life.scope;
+      const callRefs = sourcesValid ? requestRefs : {},
+        refs = result.refs ?? (scope === previousScope ? callRefs : {});
+      const data = {
+        ...business,
+        args: sourcesValid ? business.args : {},
+        ...result,
+        modelName: choice.name,
+        modelArgs: sourcesValid ? choice.args : {},
+        resultScope: scope,
+        call: choice.call ?? "call_" + crypto.randomUUID().replaceAll("-", ""),
+      };
+      writes.push(
+        log(session, t.now, "turn", previousScope, {
+          ...data,
+          refs,
+          callRefs,
+          turn,
+          attempt,
+        }),
+      );
+      if (business.name === "send_qq" && result.status === "queued")
+        writes.push(
+          stmt(
+            `INSERT INTO outgoing_sources SELECT ?,key,value::int FROM jsonb_each_text(?::jsonb)
+        ON CONFLICT DO NOTHING`,
+            result.ref,
+            JSON.stringify(callRefs),
+          ),
+        );
+      const perception = result.perception
+        ? result
+        : !failed && input.events.filter((e) => e.note.perception && e.scope === scope).at(-1)?.note;
+      if (perception) await perceptionHint(t, perception, previousScope);
+      if (!failed && !(result.query && business.name === "look")) {
+        state.lastAction = {
+          action: business.name,
+          made: t.now,
+          status: result.status ?? (t.life.pause ? "started" : "done"),
+          summary: result.text.slice(0, 240),
+          ref: result.ref,
+        };
+        state.lastActionScope = scope;
+      }
+      t.life.turns++;
+      if (input.events.length || !result.query) {
+        t.life.queries = [];
+        t.life.unchanged = 0;
+      }
+      if (result.query && !t.life.pause) {
+        const sig = createHash("sha256")
+          .update(JSON.stringify([scope, choice.name, result.text]))
+          .digest("hex");
+        t.life.unchanged = t.life.queries.includes(sig) ? t.life.unchanged + 1 : 0;
+        t.life.queries = [...t.life.queries.slice(-11), sig];
+        if (t.life.unchanged >= 2) {
+          const water = await one<{ seq: number }>(
+            "SELECT coalesce(max(ordinal),0) AS seq FROM life_events WHERE noticed IS NOT NULL",
+          );
+          t.life.pause = {
+            kind: "idle",
+            scope: t.life.scope,
+            start: t.now,
+            until: t.now + 5 * minute,
+            eventAfter: water!.seq,
+          };
+          state.nextAt = t.life.pause.until;
+          writes.push(
+            log(t.life.id, t.now, "sense", "body", {
+              text: "反复查看没有新进展，小屋将在状态变化或五分钟后提醒你。",
+            }),
+          );
+        }
+      }
+      if (!t.life.pause) state.nextAt = t.now + 1000;
+      await save();
+      return true;
+    });
+    if (typeof acted === "object")
+      return { ...stepResult((await house()).state, "acted"), receipt: acted.replay };
+    if (!acted) return stepResult((await house()).state, "superseded");
     // The action and its original operation number are durable before inspecting the *next* request.
-    const next = await projected(t, t.now);
-    if (next.ratio >= 1) {
-      t.life.ratio = next.ratio;
-      await seal(t, "overwork", { input: next.input, budget: windowPolicy().budget });
-      await save();
-      return stepResult(state, "asleep");
-    }
-    if (fatigueBand(next.ratio) !== fatigueBand(t.life.ratio)) {
-      t.life.ratio = next.ratio;
-      await save();
-    }
-    return stepResult(state, "acted");
+    return await transaction(async () => {
+      const owner = await one<{ state: string; lease: string }>(
+        "SELECT state,lease FROM resident WHERE id=? FOR UPDATE",
+        residentId,
+      );
+      state = JSON.parse(owner!.state);
+      if (owner?.lease !== lock || state.life?.id !== session || state.life.turns !== turn)
+        return stepResult(state, "acted");
+      t.state = state;
+      t.life = state.life;
+      const next = await projectAwakeRequest(t, t.now);
+      if (next.ratio >= 1) {
+        t.life.ratio = next.ratio;
+        await seal(t, "overwork", { input: next.input, budget: windowPolicy().budget });
+        await save();
+        return stepResult(state, "asleep");
+      }
+      if (fatigueBand(next.ratio) !== fatigueBand(t.life.ratio)) {
+        t.life.ratio = next.ratio;
+        await save();
+      }
+      return stepResult(state, "acted");
+    });
   } finally {
     clearInterval(renewal);
     await unlock(lock);

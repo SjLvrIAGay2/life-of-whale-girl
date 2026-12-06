@@ -22,12 +22,45 @@ export function frame(session: string, kind: string, scope: string, now: number,
                       payload: unknown, refs: SourceRefs = {}) {
   return stmt("SELECT append_frame(?,?,?,?,?,?,?::jsonb,?::jsonb)",session,kind,scope,now,turn,attempt,JSON.stringify(payload),JSON.stringify(refs));
 }
-export function beginAttempt(session: string, scope: string, now: number, turn: number, body: unknown, messageRefs: SourceRefs[],
-                             messageFragments: (Fragment[] | null)[], window: {window:number;margin:number;output:number;budget:number;estimatedInput:number}) {
+export function beginAttempt(
+  session: string,
+  scope: string,
+  now: number,
+  turn: number,
+  body: unknown,
+  messageRefs: SourceRefs[],
+  messageFragments: (Fragment[] | null)[],
+  window: {
+    window: number;
+    margin: number;
+    output: number;
+    budget: number;
+    estimatedInput: number;
+    tools?: { policy: string; count: number; bytes: number; originalCount: number; originalBytes: number };
+  },
+  bindings?: unknown,
+) {
   return transaction(async () => {
-    await one("SELECT id FROM life_sessions WHERE id=? AND ended IS NULL FOR UPDATE",session);
-    const last = await one<{n:number}>("SELECT coalesce(max(attempt_no),0)+1 AS n FROM life_context_frames WHERE session_id=? AND turn_no=? AND kind='request'",session,turn);
-    await frame(session,"request",scope,now,turn,last!.n,{body,messageRefs,messageFragments,window},combineRefs(messageRefs)).run();
+    const sessionRow = await one(
+      "SELECT id FROM life_sessions WHERE id=? AND ended IS NULL FOR UPDATE",
+      session,
+    );
+    if (!sessionRow) throw Error("清醒会话已经结束");
+    const last = await one<{ n: number }>(
+      "SELECT coalesce(max(attempt_no),0)+1 AS n FROM life_context_frames WHERE session_id=? AND turn_no=? AND kind='request'",
+      session,
+      turn,
+    );
+    await frame(
+      session,
+      "request",
+      scope,
+      now,
+      turn,
+      last!.n,
+      { body, messageRefs, messageFragments, window, bindings },
+      combineRefs(messageRefs),
+    ).run();
     return last!.n;
   });
 }

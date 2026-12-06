@@ -16,7 +16,8 @@ import { recycleSleep } from "../lib/life/sleep-archive";
 import { indexMemories } from "../lib/semantic-memory";
 import { runQQ } from "./resident/qq-socket.mjs";
 import { migrateSchema, migrateCabin, migrateResidentState } from "./resident/migrations.mjs";
-import { importSave } from "./resident/import-save.mjs";
+import { awakeReport } from "./resident/awake-report.mjs";
+import { exportSave,importSave } from "./resident/import-save.mjs";
 import { healthRecord, reportFailure } from "./resident/health.mjs";
 import { createMirror } from "./resident/mirror.mjs";
 import { createResidentClock } from "./resident/clock.mjs";
@@ -40,7 +41,9 @@ if(command) {
       if(!arg) for await(const chunk of process.stdin) chunks.push(chunk);
       result=await importSave(JSON.parse(arg?await readFile(arg,"utf8"):Buffer.concat(chunks).toString("utf8")));
       await migrateResidentState();
-    } else if(command==="--backup") result=await saveBackup(true);
+    } else if(command==="--export") result=await exportSave();
+    else if(command==="--awake-report") result=await awakeReport(arg,...extras.map(Number));
+    else if(command==="--backup") result=await saveBackup(true);
     else if(command==="--changes-since") result=await changesSince(Number(arg));
     else if(command==="--restore-drill") {
       const deltas=await Promise.all(extras.map(async path=>JSON.parse(await readFile(path,"utf8"))));

@@ -17,16 +17,17 @@ type Book = {
   continuation: string | null;
 };
 type Page = { body: string; duration: number };
-function network(t: Acting) {
+export function network(t: Acting) {
   return { overrides: t.state.config, biliCookie: env.BILI_COOKIE, heyCookie: env.HEYBOX_COOKIE };
 }
-export async function bookmarks(t: Acting, page: number): Promise<Receipt> {
+export async function bookmarks(t: Acting, page: number, site?:ReadRequest["source"]): Promise<Receipt> {
   const rows = await all<Book>(
-    "SELECT * FROM life_bookmarks WHERE scope IN ('public',?) ORDER BY ordinal DESC LIMIT 6 OFFSET ?",
-    t.life.scope,
+    "SELECT * FROM life_bookmarks WHERE scope IN ('public',?) AND refs_current(evidence) AND (?::text IS NULL OR site=?) ORDER BY ordinal DESC LIMIT 6 OFFSET ?",
+    t.life.scope,site??null,site??null,
     (page - 1) * 6,
   );
   return {
+    candidates:rows.map(b=>({kind:"book",id:b.id,label:b.title,type:site})),
     text:
       rows
         .map((b) => b.id + "《" + b.title + "》第 " + b.position + " 段末。" + (b.question ? "书签上写着：" + b.question : ""))
@@ -46,16 +47,16 @@ export async function findReading(
     throw Error("资料暂时不可用（" + r.status + "）");
   }
   return {
-    text: "看到的标题（还没读正文）。存书签时用 save_reading，source 填 " + source + "，id 从这里选：\n" +
+    text: "看到的标题（还没读正文）。可以选本页条目继续查看。\n" +
       r.items.slice(0, 8).map((s) => s.id + "《" + s.title.slice(0, 100) + "》").join("\n"),
     query: true,
   };
 }
 async function fetchPassages(t: Acting, request: ReadRequest) {
-  const r = await readWithDesk(request, network(t));
+  const r = await (t.mediaRead?t.mediaRead(request):readWithDesk(request,network(t)));
   const story = r.items[0];
   if (r.status === "end_of_article" || r.status === "end_of_subtitles") return { ended: true } as const;
-  if (r.status === "no_subtitles") return { unavailable: "这条视频没有可读字幕，可以从 find_reading 换一条资料。" } as const;
+  if (r.status === "no_subtitles") return { unavailable: "这条视频没有可读字幕。" } as const;
   if (r.status !== "ok") throw Error("资料暂时不可用（" + r.status + "）");
   if (!story?.body || !["article", "subtitles"].includes(r.level))
     return { unavailable: "这次只取到 " + r.level + "，没有可续读的正文。" } as const;
@@ -74,33 +75,36 @@ async function fetchPassages(t: Acting, request: ReadRequest) {
 function storePassages(id: string, first: number, pages: Page[]) {
   return pages.map((p, i) => stmt("INSERT INTO life_passages VALUES(?,?,?,?)", id, first + i, p.body, p.duration));
 }
-export async function saveReading(t: Acting, request: ReadRequest, question: string): Promise<Receipt> {
+export async function saveReading(t: Acting, request: ReadRequest, question: string, readNow?:{after?:string}, evidence:Record<string,number>={}): Promise<Receipt> {
   const fetched = await fetchPassages(t, request);
   if (fetched.ended) return { text: "资料已到末尾，没有新的段落可以加入书签。", query: true };
   if (fetched.unavailable !== undefined) return { text: fetched.unavailable, status: "skipped", query: true };
   const book = await serial(t, "B");
+  const url=new URL(fetched.story.url);
+  if(request.source==="bili" && (request.page??1)>1) url.searchParams.set("p",String(request.page));
   t.writes.push(
     stmt(
-      "INSERT INTO life_bookmarks VALUES(?,?,?,?,?,0,?,?)",
+      "INSERT INTO life_bookmarks(id,scope,title,source,question,position,continuation,level,site,material_id,video_part,evidence) VALUES(?,?,?,?,?,0,?,?,?,?,?,?)",
       book,
       t.life.scope,
       fetched.story.title.slice(0, 140),
-      fetched.story.url,
+      url.href,
       question,
       fetched.next ? JSON.stringify(fetched.next) : null,
-      fetched.level,
+      fetched.level,request.source,request.id,request.page??1,JSON.stringify(evidence),
     ),
     ...storePassages(book, 1, fetched.pages),
   );
-  return { text: "《" + fetched.story.title + "》放在 " + book + "，还在开头。", ref: book };
+  if (readNow) return beginPassage(t,{id:book,title:fetched.story.title,scope:t.life.scope,source:url.href,level:fetched.level},1,fetched.pages[0],readNow.after);
+  return { candidates:[{kind:"book",id:book,label:fetched.story.title,type:request.source}],text: "《" + fetched.story.title + "》放在 " + book + "，还在开头。", ref: book };
 }
 export async function startReading(t: Acting, id: string, after?: string): Promise<Receipt> {
   const book = await one<Book>(
-    "SELECT * FROM life_bookmarks WHERE id=? AND scope IN ('public',?)",
+    "SELECT * FROM life_bookmarks WHERE id=? AND scope IN ('public',?) AND refs_current(evidence)",
     id,
     t.life.scope,
   );
-  if (!book) throw Error("当前视图找不到这枚书签，请从 bookmarks 选择书签编号");
+  if (!book) throw Error("当前视图找不到这枚书签，请重新查看书签列表");
   const part = book.position + 1;
   let page = await one<Page>("SELECT body,duration FROM life_passages WHERE book=? AND part=?", id, part);
   const continuation: ReadRequest | null = !page && book.continuation ? JSON.parse(book.continuation) : null;
@@ -115,10 +119,12 @@ export async function startReading(t: Acting, id: string, after?: string): Promi
   }
   if (!page)
     return { text: "《" + book.title + "》已读到末尾，书签仍在第 " + book.position + " 段末。", query: true };
+  return beginPassage(t,book,part,page,after);
+}
+async function beginPassage(t:Acting,book:Pick<Book,"id"|"title"|"source"|"scope"|"level">,part:number,page:Page,after?:string):Promise<Receipt> {
+  const id=book.id;
   t.now = Math.max(t.now,t.clock());
   const until = t.now + page.duration;
-  t.state.place = "desk";
-  t.state.inBed = false;
   t.life.pause = {
     kind: "reading",
     start: t.now,
@@ -156,12 +162,12 @@ export async function finishReading(t: Acting) {
   const p = t.life.pause!;
   const row = await one<{ body: string; title: string; source: string; level: string; version:number }>(
     `SELECT p.body,b.title,b.source,b.level,s.version FROM life_passages p JOIN life_bookmarks b ON b.id=p.book
-    JOIN sources s ON s.id='book:'||b.id AND s.status='active' WHERE p.book=? AND p.part=? AND b.position=?`,
+    JOIN sources s ON s.id='book:'||b.id AND s.status='active' WHERE p.book=? AND p.part=? AND refs_current(b.evidence) AND b.position=?`,
     p.book,
     p.part,
     p.part! - 1,
   );
-  if (!row) throw Error("续读的书签或段落已改变");
+  if (!row) return {text:"阅读中断，书签或来源已变化。",status:"failed" as const};
   t.writes.push(stmt("UPDATE life_bookmarks SET position=? WHERE id=?", p.part, p.book));
   if (t.state.currentActivity)
     t.writes.push(

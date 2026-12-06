@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { primaryKey, check, bigint, bigserial, boolean, customType, index, integer, jsonb, pgTable, timestamp, uuid, vector, text, uniqueIndex } from "drizzle-orm/pg-core";
+import { primaryKey, check, numeric, bigint, bigserial, boolean, customType, index, integer, jsonb, pgTable, timestamp, uuid, vector, text, uniqueIndex } from "drizzle-orm/pg-core";
 
 const millis = (name: string) => bigint(name, {mode: "number"});
 const serial = (name: string) => bigserial(name, {mode: "number"});
@@ -180,11 +180,16 @@ export const siteEditions = pgTable("site_editions", {
 export const cabinTypes = pgTable("cabin_types", {
   id: text("id").primaryKey(), definition: jsonb("definition").notNull(),
 });
+export const cabinNames = pgTable("cabin_names",{id:text("id").primaryKey(),target:text("target")});
+export const cabinCounters = pgTable("cabin_counters",{type:text("type").primaryKey(),value:numeric("value").notNull()},t=>[check("cabin_counters_value_check",sql`${t.value}>=0`)]);
+export const cabinRoles = pgTable("cabin_roles",{role:text("role").primaryKey(),item:text("item").notNull().unique()});
+export const cabinSlots = pgTable("cabin_slots",{parent:text("parent").notNull(),slot:integer("slot").notNull(),child:text("child")},t=>[primaryKey({columns:[t.parent,t.slot]})]);
 export const cabinItems = pgTable("cabin_items", {
   id: text("id").primaryKey(), type: text("type").notNull(), body: jsonb("body").notNull(),
-  source: text("source"), sourceId: text("source_id"), ordinal: serial("ordinal"),
-});
+  source: text("source"), sourceId: text("source_id"), ordinal: serial("ordinal"),version:millis("version").notNull().default(1),
+},t=>[uniqueIndex("cabin_source").on(t.source,t.sourceId).where(sql`${t.source} IS NOT NULL`)]);
 export const cabinRequests = pgTable("cabin_requests", {
+  fingerprintVersion:integer("fingerprint_version").notNull().default(1),
   id: text("id").primaryKey(), fingerprint: text("fingerprint").notNull(), outcome: jsonb("outcome").notNull(),
 });
 export const cabinPreviews = pgTable("cabin_previews", {
@@ -202,15 +207,17 @@ export const lifeSessions = pgTable("life_sessions", {
 export const lifeLog = pgTable("life_log", {
   seq: serial("seq").primaryKey(), session: text("session").notNull().references(()=>lifeSessions.id),
   at: millis("at").notNull(), kind: text("kind").notNull(), scope: text("scope").notNull(), data: jsonb("data").notNull(),
-}, t=>[index("life_history").on(t.session,t.seq)]);
+}, t=>[index("life_history").on(t.session,t.seq),uniqueIndex("life_decision").on(t.session,sql`((${t.data}->>'turn')::integer)`).where(sql`${t.kind}='turn' AND ${t.data} ? 'turn'`)]);
 export const lifeEvents = pgTable("life_events", {
   id: text("id").primaryKey(), kind: text("kind").notNull(), ref: text("ref").notNull(), scope: text("scope").notNull(),
   at: millis("at").notNull(), detail: text("detail").notNull().default(""), noticed: millis("noticed"), session: text("session"),
   ordinal: serial("ordinal"),
+  device:text("device"), installation:text("installation"),heard:millis("heard"),
 }, t=>[index("life_unnoticed").on(t.noticed,t.at),index("life_event_target").on(t.kind,t.ref,t.at)]);
 export const lifeBookmarks = pgTable("life_bookmarks", {
   id: text("id").primaryKey(), scope: text("scope").notNull(), title: text("title").notNull(), source: text("source").notNull(),
   question: text("question").notNull(), position: integer("position").notNull().default(0), continuation: text("continuation"), level: text("level").notNull(),
+  site:text("site"),materialId:text("material_id"),videoPart:integer("video_part"),evidence:jsonb("evidence").notNull().default({}),
   ordinal: serial("ordinal"),
 });
 export const lifePassages = pgTable("life_passages", {

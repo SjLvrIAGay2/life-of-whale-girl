@@ -1,9 +1,12 @@
 import { all, one, stmt } from "../../db/connection";
 import type { State } from "../../content/initial";
-import { hhmm, local, peerOf, publicMailId, type Acting, type Pause } from "./awake";
+import { loadCabin } from "../cabin-store";
+import { Physical,appKind } from "./physical";
+import { fragments, type SourceRefs } from "./context";
+import { type Candidate,type Receipt,hhmm, local, peerOf, type Acting, type Pause } from "./awake";
 
 type Event = {
-  id: string;
+  id: string; device:string|null;installation:string|null;message_version:number|null;
   kind: string;
   ref: string;
   scope: string;
@@ -17,7 +20,7 @@ const events = ` FROM life_events e LEFT JOIN channel_state c ON c.id='name/'||s
     AND (e.scope NOT LIKE 'chat:%' OR EXISTS(SELECT 1 FROM channel_state f WHERE f.id='friend/'||substr(e.scope,6)))`;
 const unread =
   " AND (e.kind<>'mail' OR EXISTS(SELECT 1 FROM messages m WHERE m.id=e.ref AND m.handled_at IS NULL))";
-const select = "SELECT e.*,c.value AS sender,(SELECT version FROM sources WHERE id='event:'||e.id) AS version" + events;
+const select = "SELECT e.*,(SELECT version FROM sources WHERE id='message:'||e.ref) AS message_version,c.value AS sender,(SELECT version FROM sources WHERE id='event:'||e.id) AS version" + events;
 export const deliveryWords: Record<string, string> = {
   sent: "QQ 平台已确认送达",
   unknown: "平台结果待核实",
@@ -39,9 +42,7 @@ function description(e: Event) {
       (e.sender || peerOf(e.scope)) +
       " 的来信 " +
       stamp +
-      "，编号 " +
-      publicMailId(e.ref) +
-      "，锁屏只显示发信人。"
+      "。"
     );
   }
   if (e.kind === "alarm") return hhmm(e.at) + " · 闹钟 " + e.ref + " 响了。";
@@ -53,37 +54,107 @@ function description(e: Event) {
     return "投递回执 · " + e.ref + " 在 " + hhmm(e.at) + " " + (deliveryWords[e.detail] ?? e.detail) + "。";
   return "小屋提醒 · " + e.detail;
 }
-export async function pendingSenses(state: State, at: number) {
-  const scope = state.life!.scope;
+export function perceptionDevices(p: Physical) {
+  const receiver = p.cabin.items.get(p.cabin.roles.phone);
+  const audible = !!receiver && [p.root, p.inventory].includes(p.cabin.path(receiver).at(-1)!);
+  const phone = p.held?.type === "phone" ? p.held : undefined;
+  const active = !p.state.life?.device || p.state.life.device === phone?.id;
+  const qq = phone && p.apps(phone).filter((i) => appKind(i) === "qq");
+  const front = p.state.deviceScreens?.[phone?.id ?? ""]?.app;
+  return {
+    audible,
+    phone: active ? phone?.id : undefined,
+    apps: active && qq ? qq.map((i) => i.id) : [],
+    qq: active && qq?.some((i) => i.id === front),
+  };
+}
+function eventNote(e: Event) {
+  const refs: SourceRefs = { ["event:" + e.id]: e.version };
+  if (e.kind === "mail" && e.message_version) refs["message:" + e.ref] = e.message_version;
+  const candidate: Candidate = {
+    kind: e.kind,
+    id: e.ref,
+    label: description(e),
+    event: e.id,
+    refs,
+    device: e.device ?? undefined,
+    app: e.installation ?? undefined,
+  };
+  const candidates = [candidate];
+  if (e.kind === "mail")
+    candidates.push({ kind: "peer", id: peerOf(e.scope)!, label: e.sender || peerOf(e.scope)!, refs });
+  return { refs, candidates, text: description(e) };
+}
+export async function pendingSenses(state: State, at: number, physical?: Physical) {
+  const p = physical ?? new Physical(await loadCabin(state), state),
+    scope = state.life!.scope;
+  const { audible, phone, apps, qq } = perceptionDevices(p);
   const rows = await all<Event>(
     select +
       ` AND e.at<=? AND e.noticed IS NULL ${unread}
     AND (e.scope IN ('body','public',?) OR (?='self' AND e.kind IN ('mail','delivery','promise','drawing')))
-    AND (e.kind<>'drawing' OR ?='desk')
+    AND (e.kind<>'drawing' OR ?::boolean) AND (e.kind<>'delivery' OR ?::boolean)
+    AND (e.kind<>'mail' OR (e.device=? AND e.installation=ANY(?::text[]) AND ?<>'public'))
     ORDER BY e.at,e.ordinal LIMIT 12`,
     at,
     scope,
     scope,
-    state.place ?? "bed",
+    p.near("desk").length > 0,
+    !!qq,
+    phone ?? null,
+    apps,
+    scope,
   );
-  return rows.map((e) => ({
+  const visible = rows.map((e) => ({
     id: e.id,
+    kind: e.kind,
+    ref: e.ref,
     scope: e.scope,
+    sound: false,
     note: {
-      perception:e.kind!=="mail",
-      refs:{["event:"+e.id]:e.version},
-      text: local(at) + " 看见：" + description(e),
+      ...eventNote(e),
+      perception: e.kind !== "mail",
       memory: { kind: "event", source: e.id, id: "perception/" + e.id },
-      atHome: ["mail", "delivery", "promise", "drawing"].includes(e.kind),
+      atHome: true,
     },
   }));
+  if (audible && visible.length < 12) {
+    const sounds = await all<Event>(
+      select +
+        unread +
+        ` AND e.kind='mail' AND e.at<=? AND e.device=? AND e.noticed IS NULL
+      AND e.heard IS NULL AND NOT(e.id=ANY(?::text[])) ORDER BY e.at,e.ordinal LIMIT 1`,
+      at,
+      p.cabin.roles.phone,
+      rows.map((e) => e.id),
+    );
+    for (const s of sounds)
+      visible.push({
+        id: s.id,
+        kind: "sound",
+        ref: "",
+        scope: "body",
+        sound: true,
+        note: {
+          text: "你听见手机发出了一声提醒。",
+          refs: {},
+          candidates: [],
+          perception: false,
+          atHome: false,
+          memory: { kind: "event", source: "", id: "sound/" + s.at },
+        },
+      });
+  }
+  return visible;
 }
-export function acknowledgeEvents(rows: { id: string }[], session: string, at: number) {
+export function acknowledgeEvents(rows: { id: string; sound?: boolean }[], session: string, at: number) {
   return rows.map((e) =>
-    stmt("UPDATE life_events SET noticed=?,session=? WHERE id=? AND noticed IS NULL", at, session, e.id),
+    e.sound
+      ? stmt("UPDATE life_events SET heard=? WHERE id=? AND heard IS NULL", at, e.id)
+      : stmt("UPDATE life_events SET noticed=?,session=? WHERE id=? AND noticed IS NULL", at, session, e.id),
   );
 }
-export async function inbox(t: Acting, page: number) {
+export async function inbox(t: Acting, page: number): Promise<Receipt> {
   const scope = t.life.scope;
   const rows = await all<Event>(
     select +
@@ -93,44 +164,67 @@ export async function inbox(t: Acting, page: number) {
     scope,
     (page - 1) * 8,
   );
-  t.writes.push(...acknowledgeEvents(rows, t.life.id, t.now));
-  return rows.map(description).join("\n") || "这一页没有未打开的来信。";
+  const notes = rows.map(eventNote);
+  return {
+    ...fragments(notes, "这一页没有未打开的来信。"),
+    candidates: notes.flatMap((n) => n.candidates),
+    query: true,
+  };
 }
-export async function matchPause(p: Pause, now: number, place: State["place"]) {
+export async function matchPause(p: Pause, now: number, state: State) {
   const target = p.target,
     peer = p.interruptPeer;
   if (!target && !peer && p.kind !== "idle") return;
+  const physical = new Physical(await loadCabin(state), state, p.scope),
+    sensors = perceptionDevices(physical);
   const ref = target?.kind === "mail" && !target.ref.startsWith("qq:") ? "qq:" + target.ref : target?.ref;
   const row = await one<{ at: number }>(
     `SELECT e.at` +
       events +
       ` AND e.at<=? AND (
-    (e.kind=? AND e.ref=?) OR (e.kind='mail' AND e.scope=? AND e.noticed IS NULL ${unread})
+    (e.kind=? AND (e.ref=? OR (e.kind='mail' AND e.scope=? AND e.at>=?)) AND (?::bigint IS NULL OR e.at=?)) OR (e.kind='mail' AND e.scope=? AND e.noticed IS NULL ${unread})
     OR (?='idle' AND e.ordinal>? AND e.noticed IS NULL ${unread} AND (e.kind<>'drawing' OR ?='desk')))
-    AND (e.scope IN ('public','body',?) OR (?='self' AND e.kind IN ('delivery','mail','promise','drawing')))
+    AND (e.kind<>'drawing' OR ?::boolean) AND (e.kind<>'delivery' OR ?::boolean)
+    AND (e.kind<>'mail' OR (e.device=? AND ?::boolean AND (e.heard IS NULL OR e.device=? AND e.installation=ANY(?::text[]))))
+    AND (e.scope IN ('public','body',?) OR (?='self' AND e.kind IN ('delivery','mail','promise','drawing'))
+      OR (?='idle' AND e.kind='mail' AND e.heard IS NULL))
     ORDER BY e.at LIMIT 1`,
     now,
     target?.kind ?? "",
     ref ?? "",
+    "chat:" + (target?.ref ?? ""),
+    p.start,
+    p.alarmDue ?? null,
+    p.alarmDue ?? null,
     "chat:" + (peer ?? ""),
     p.kind,
     p.eventAfter ?? 0,
-    place ?? "bed",
+    physical.near("desk").length ? "desk" : "room",
+    physical.near("desk").length > 0,
+    !!sensors.qq,
+    physical.cabin.roles.phone,
+    sensors.audible,
+    sensors.phone ?? null,
+    sensors.apps,
     p.scope,
     p.scope,
+    p.kind,
   );
   return row ? Math.max(p.start, row.at) : undefined;
 }
-export async function wakeLetter(peer: string | undefined, since: number, now: number) {
+export async function wakeLetter(peer: string | undefined, since: number, now: number, state: State) {
   if (!peer) return;
+  const p = new Physical(await loadCabin(state), state);
+  if (!perceptionDevices(p).audible) return;
   return (
     await one<{ at: number }>(
       "SELECT e.at" +
         events +
-        " AND e.kind='mail' AND e.scope=? AND e.at>=? AND e.at<=? AND e.noticed IS NULL" +
+        " AND e.kind='mail' AND e.scope=? AND e.device=? AND e.at>=? AND e.at<=? AND e.noticed IS NULL" +
         unread +
         " ORDER BY e.at LIMIT 1",
       "chat:" + peer,
+      p.cabin.roles.phone,
       since,
       now,
     )

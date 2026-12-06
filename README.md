@@ -95,7 +95,11 @@ node --env-file=.env.web outputs/self-hosted/server/web.mjs
 
 清醒模型需要支持单次工具调用。可在 `.env.resident` 中用 `WHALE_CONTEXT_WINDOW` 指定模型窗口（默认 131072），用 `WHALE_OUTPUT_TOKENS` 和 `WHALE_CONTEXT_MARGIN` 指定输出预留和安全余量（默认 1024 和 2048）。常驻端对即将发送的消息、历史和工具定义按 UTF-8 字节数保守估算，并单独记录服务返回的账单 token。达到可用输入预算时，身体立即过劳入睡。默认的两档额外疲劳阈值为 75% 和 90%，可以用 `WHALE_FATIGUE_SOFT` 和 `WHALE_FATIGUE_HIGH` 设置为 0 到 1 之间的比例。
 
+清醒期默认使用 `WHALE_AWAKE_TOOLS=scene`。每次请求保留五个常驻工具，并按站位、手持设备、受众与应用页面添加动作。设置为 `legacy` 后，下次醒来会使用旧工具名，仍按同样的物件和权限执行。请求帧的 `window.tools` 记录实际工具、同场景另一策略的工具以及原目录的数量和 UTF-8 字节数。用常驻端的 `--awake-report 会话编号 起始轮 结束轮` 可按完整任务汇总调用次数、重试、目录轮次、端到端耗时和服务端返回的输入 token。缺失的用量显示为 `null`。
+
 ## 存档交接与恢复
+
+常驻端的 `--export` 命令向标准输出写入 `format=2` 逻辑包，包含物件别名、计数器、设备页面、媒体和封存帧。原有 `--import` 命令接受两种格式，导入旧包时在事务内升级编号。
 
 以下命令在仓库根目录执行，`resident` 调用已构建的常驻端。
 

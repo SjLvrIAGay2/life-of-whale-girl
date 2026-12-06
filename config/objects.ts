@@ -19,9 +19,12 @@ export const builtinDefinitions: Record<string, Raw> = {
     massG: 0,
     regions: {
       floor: surface("地面", [1000, 1000, 300], 1e9),
-      wall: { label: "墙面", relation: "hang", size: [1000, 280, 80], loadG: 50000 },
+      wall: { label: "墙面", relation: "hang", wallEdge: "north", size: [1000, 280, 80], loadG: 50000 },
     },
   },
+  inventory: {name:"随身物品", size:[45,35,40], massG:0, regions:{
+    hand:surface("手中",[45,35,40],8000), pocket:surface("口袋",[30,20,12],3000),
+  }},
   sill: {
     name: "窗沿",
     size: [100, 24, 4],
@@ -88,6 +91,7 @@ export const builtinDefinitions: Record<string, Raw> = {
   },
   phone: {
     name: "手机",
+    handheld: true,
     size: [15, 7, 0.9],
     massG: 180,
     regions: { apps },
@@ -95,8 +99,10 @@ export const builtinDefinitions: Record<string, Raw> = {
       { type: "bili", region: "apps" },
       { type: "heybox", region: "apps" },
       { type: "browser", region: "apps" },
+      { type: "qq", region: "apps" },
     ],
   },
+  qq: software("QQ", 200, "qq"),
   bili: software("哔哩哔哩", 360, "bili"),
   heybox: software("小黑盒", 180, "heybox"),
   browser: software("浏览器", 120, "browser"),

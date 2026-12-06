@@ -1,5 +1,6 @@
 import { all, one, query, transaction } from "../../db/connection";
-import { checksum, digest, rowKey, saveTables, verifySave } from "../save-package.mjs";
+import { migrateCabinData } from "../../lib/cabin-migration";
+import { packageSave,saveTablesV2,checksum, digest, rowKey, saveTables, verifySave } from "../save-package.mjs";
 import { vectorLiteral } from "../../lib/semantic-memory";
 import embedding from "../../config/operator/embedding.json" with {type:"json"};
 
@@ -54,6 +55,7 @@ export async function importSave(save) {
     await query("SELECT pg_advisory_xact_lock(74680101)");
     if (await one("SELECT 1 FROM save_imports WHERE digest=?",save.checksum)) return {alreadyImported:true,boundary:save.boundary};
     await query("SET LOCAL whale.importing='on'");
+    if (save.format===2) return importCurrent(save);
     // Only a fresh store can accept a handoff. Replaying an older package must never undo a withdrawal.
     const meta=await all("SELECT table_name,column_name,udt_name,column_default FROM information_schema.columns WHERE table_schema=current_schema()");
     for (const table of saveTables.filter(t=>t!=="memory_vectors"))
@@ -99,6 +101,7 @@ export async function importSave(save) {
         OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(m.evidence) e WHERE resolve_source(e.value,m.scope) IS NULL))`);
     await query("UPDATE memories SET hidden=1 WHERE id IN (SELECT memory_id FROM import_review)");
     await historicalContext();
+    await migrateCabinData();
     let vectors=0;
     for(const old of save.tables.memory_vectors) {
       const m=await one("SELECT id,body,content_version FROM available_memories WHERE id=?",old.id);
@@ -112,4 +115,96 @@ export async function importSave(save) {
     await query("INSERT INTO save_imports(digest,boundary,manifest) VALUES(?,?,?)",[save.checksum,JSON.stringify(save.boundary),JSON.stringify(save.manifest)]);
     return {boundary:save.boundary,vectorsImported:vectors,vectorsToRebuild:save.tables.memory_vectors.length-vectors};
   });
+}
+
+// PostgreSQL packages carry committed projections, evidence versions and sealed frames verbatim.
+export function exportSave() {
+  return transaction(async () => {
+    await query("SET LOCAL TIME ZONE 'UTC'");
+    const tables = {};
+    for (const table of saveTablesV2) {
+      const rows = await all('SELECT to_jsonb(r) AS data FROM "' + table + '" r');
+      tables[table] = rows.map(({ data }) => {
+        const row = JSON.parse(data);
+        for (const k of ["png", "bytes"])
+          if (typeof row[k] === "string" && row[k].startsWith("\\x")) row[k] = row[k].slice(2);
+        return row;
+      });
+      if (table === "cabin_counters")
+        tables[table] = await all("SELECT type,value::text AS value FROM cabin_counters");
+    }
+    return packageSave(tables, 2);
+  }, true);
+}
+async function importCurrent(save) {
+  await query("SET LOCAL TIME ZONE 'UTC'");
+  for (const table of saveTablesV2)
+    if (await one('SELECT 1 FROM "' + table + '" LIMIT 1')) throw Error("导入需要空的目标库");
+  // Keep foreign keys and the recovery journal enabled. Derived rows are supplied by the package.
+  const triggers = await all(
+    `SELECT c.relname AS tab,t.tgname AS name FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid
+    WHERE c.relnamespace=current_schema()::regnamespace AND NOT t.tgisinternal AND t.tgenabled='O'
+      AND c.relname=ANY(?::text[]) AND t.tgname NOT IN ('lock_business_write','journal_business_change')`,
+    saveTablesV2,
+  );
+  const toggle = async (action) => {
+    for (const { tab, name } of triggers)
+      await query('ALTER TABLE "' + tab + '" ' + action + ' TRIGGER "' + name + '"');
+  };
+  await toggle("DISABLE");
+  for (const table of saveTablesV2)
+    for (const src of save.tables[table]) {
+      const row = { ...src };
+      if (table === "resident") {
+        row.lease = null;
+        row.lease_until = 0;
+      }
+      for (const k of ["png", "bytes"])
+        if (row[k]?.media) row[k] = "\\x" + Buffer.from(save.media[row[k].media], "base64").toString("hex");
+      const inserted = await one(
+        'INSERT INTO "' +
+          table +
+          '" SELECT * FROM jsonb_populate_record(NULL::"' +
+          table +
+          '",?::jsonb) RETURNING to_jsonb("' +
+          table +
+          '") AS data',
+        JSON.stringify(row),
+      );
+      const restored = JSON.parse(inserted.data);
+      if (table === "cabin_counters")
+        restored.value = (
+          await one("SELECT value::text AS value FROM cabin_counters WHERE type=?", row.type)
+        ).value;
+      if (checksum(restored) !== checksum(row))
+        throw Error("存档字段回读不符 " + table + "/" + rowKey(table, row));
+    }
+  await toggle("ENABLE");
+  const seqs = await all(
+    "SELECT table_name,column_name FROM information_schema.columns WHERE table_schema=current_schema() AND column_default LIKE 'nextval(%'",
+  );
+  for (const { table_name: t, column_name: c } of seqs)
+    await query(
+      'SELECT setval(pg_get_serial_sequence(?,?),coalesce(max("' + c + '"),1),count(*)>0) FROM "' + t + '"',
+      [t, c],
+    );
+  await migrateCabinData();
+  await query(`INSERT INTO cabin_counters(type,value)
+    SELECT m[1],max(m[2]::numeric) FROM cabin_names CROSS JOIN LATERAL regexp_match(id,'^([a-z][a-z0-9_-]{0,47})-([1-9][0-9]*)$') m
+    WHERE m[1] IS NOT NULL GROUP BY m[1] ON CONFLICT(type) DO UPDATE SET value=greatest(cabin_counters.value,excluded.value)`);
+  const conflict=await one(`SELECT i.id FROM cabin_items i LEFT JOIN cabin_names n ON n.id=i.id WHERE
+      n.target IS DISTINCT FROM i.id OR left(i.id,length(i.type)+1)<>i.type||'-' OR substring(i.id FROM length(i.type)+2)!~'^[1-9][0-9]*$'
+    UNION ALL SELECT n.id FROM cabin_names n LEFT JOIN cabin_names t ON n.target=t.id WHERE n.target IS NOT NULL AND t.target IS DISTINCT FROM n.target
+    UNION ALL SELECT r.item FROM cabin_roles r LEFT JOIN cabin_items i ON i.id=r.item WHERE i.id IS NULL LIMIT 1`);
+  if(conflict) throw Error("存档物件编号或别名冲突 "+conflict.id);
+  if(await one(`SELECT 1 FROM life_context_snapshots h WHERE h.checksum<>snapshot_digest(h.session_id)
+    OR h.part_count<>(SELECT count(*) FROM life_context_snapshot_parts p WHERE p.session_id=h.session_id)
+    UNION ALL SELECT 1 FROM life_context_snapshot_parts WHERE checksum<>block_digest(kind,scope,at,turn_no,attempt_no,payload,refs) LIMIT 1`))
+    throw Error("封存帧校验失败");
+  await query("INSERT INTO save_imports(digest,boundary,manifest) VALUES(?,?,?)", [
+    save.checksum,
+    JSON.stringify(save.boundary),
+    JSON.stringify(save.manifest),
+  ]);
+  return { boundary: save.boundary };
 }

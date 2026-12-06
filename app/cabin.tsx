@@ -93,7 +93,7 @@ export function CabinInventory({ items }: { items: PublicItem[] }) {
       <summary>
         {copy.inventoryTitle} <span>{items.length - 1} 件</span>
       </summary>
-      <ul>{groups.get("cabin")?.map(row)}</ul>
+      <ul>{groups.get(items.find(item => !item.at)?.id ?? "")?.map(row)}</ul>
     </details>
   );
 }
