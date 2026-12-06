@@ -24,7 +24,7 @@ function asleepPressure(initial: number, elapsed: number, recovery: number, reco
 
 async function recentSleep(state: State, now: number, includeCurrent=false) {
   const rows = await all<Interval>(`SELECT made,until FROM activities WHERE made<? AND until>? AND until<=?
-    AND json_extract(detail,'$.detail.kind')='sleep' ORDER BY made`, now, now-2*day, now);
+    AND (detail::jsonb#>>'{detail,kind}')='sleep' ORDER BY made`, now, now-2*day, now);
   if (state.mode === "awake" && state.sleepAt > 0 && state.wakeAt > state.sleepAt && state.wakeAt <= now &&
       state.wakeAt > now - 2*day && !rows.some(row => row.made === state.sleepAt)) {
     rows.push({made:state.sleepAt,until:state.wakeAt});
@@ -61,7 +61,7 @@ function currentPressure(state: State, now: number, history: Interval[]) {
 // still count towards physical recovery in recentSleep.
 async function usualWakeHour(now: number, n: typeof numbers.defaults) {
   const wakes = await all<{made:number}>(`SELECT made FROM memories WHERE kind='event' AND category='natural_wake'
-    AND scope IN ('self','public') AND hidden=0 AND made BETWEEN ? AND ? AND json_extract(details,'$.learn')=1
+    AND scope IN ('self','public') AND hidden=0 AND made BETWEEN ? AND ? AND (details::jsonb#>>'{learn}')::boolean::int=1
     ORDER BY made DESC LIMIT ?`,now-n.wakeHistoryDays*day,now,n.wakeHistoryCount);
   const angle=(h:number)=>h*2*Math.PI/24;
   let x=Math.cos(angle(n.wakePriorHour)), y=Math.sin(angle(n.wakePriorHour));
@@ -107,7 +107,7 @@ export async function beginSleep(state: State, at: number, visibility: SleepSess
   state.wakeAt=session.naturalAt;
   state.nextAt=state.wakeAt;
   state.mode="asleep";
-  state.inBed=true;
+  state.inBed=state.position?state.position.posture==="lying":true;
   state.bedVisibility=visibility;
   return true;
 }
@@ -118,14 +118,14 @@ export function wakeBody(state: State, at: number) {
   state.wakeAt=at;
   state.wokeAt=at;
   state.mode="awake";
-  state.inBed=true;
+  state.inBed=state.position?state.position.posture==="lying":true;
   state.bedVisibility=session.visibility;
   state.bedtimeMood=state.mood;
   const copy=texts.read(state.config);
   state.mood=moodAfterSleep(state.mood,copy.neutralMood);
   if (state.feeling && state.mood!==state.bedtimeMood)
     state.feeling=state.mood===copy.neutralMood?undefined:{...state.feeling,label:state.mood};
-  state.activity=copy.inBed;
+  state.activity=state.inBed?copy.inBed:copy.atHome;
 }
 
 export function isClockUpgrade(state: State) {
@@ -188,9 +188,9 @@ export async function sleepContext(state: State, now: number, scope?: string) {
   const slept=rows.reduce((sum,r)=>sum+Math.max(0,r.until-Math.max(now-day,r.made)),0);
   const pressure=currentPressure(state,now,rows);
   const bell=state.lastBell;
-  const interactions=state.sleepSession ? await all<{made:number;reaction:string}>(`SELECT made,json_extract(details,'$.sleepInteraction.choice') AS reaction
+  const interactions=state.sleepSession ? await all<{made:number;reaction:string}>(`SELECT made,(details::jsonb#>>'{sleepInteraction,choice}') AS reaction
     FROM reply_turns WHERE status IN ('queued','silent') AND made<=?
-    AND json_extract(details,'$.sleepInteraction.sessionStarted')=? AND (? IS NULL OR scope=?) ORDER BY made DESC,rowid DESC LIMIT 4`,
+    AND (details::jsonb#>>'{sleepInteraction,sessionStarted}')::bigint=? AND (?::text IS NULL OR scope=?) ORDER BY made DESC,ordinal DESC LIMIT 4`,
     now,state.sleepSession.started,scope??null,scope??null) : [];
   return {
     localTime:shanghaiDate(now), timezone:texts.defaults.timezone,mode:state.mode,

@@ -171,6 +171,7 @@ export const studioCommands = [
   "save",
   "place",
   "move",
+  "layout",
   "remove",
   "page",
   "drop-page",
@@ -185,6 +186,7 @@ export const studioSchema = z
   .object({
     op: z.enum(studioCommands),
     document: z.unknown().optional(),
+    live:z.string().max(80).optional(),
     idea: z.string().min(1).max(1200).optional(),
     base: z
       .string()

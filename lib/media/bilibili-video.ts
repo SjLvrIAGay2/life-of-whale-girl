@@ -96,5 +96,5 @@ export async function biliVideoPart(q: ReadRequest, net: Network) {
   const part = video.pages?.[page - 1];
   if (q.action !== "comments" && page > 1 && !part?.cid) throw Error("part_not_found");
   const cid = (q.action === "subtitles" && page === 1 ? episode?.cid : undefined) ?? part?.cid ?? video.cid;
-  return { bvid, cid: String(cid), aid: video.aid, item: biliItem(video) };
+  return { bvid, cid: String(cid), aid: video.aid, item: biliItem(video), parts:(video.pages??[]).slice(0,numbers.defaults.mediaPageMax).map((p:any,i:number)=>({page:i+1,title:plain(p.part,120)})) };
 }

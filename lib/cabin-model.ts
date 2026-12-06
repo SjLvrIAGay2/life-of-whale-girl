@@ -25,6 +25,7 @@ export const regionSchema = z.discriminatedUnion("relation", [
       capacityCm3: z.number().positive().optional(),
       opening: z.tuple([measure, measure]).optional(),
       gate: key.optional(),
+      wallEdge: z.enum(["north","east","south","west"]).optional(),
     })
     .strict(),
   z
@@ -45,6 +46,7 @@ export const data = z
   .record(safeDataKey, z.json())
   .refine((v) => JSON.stringify(v).length <= 24000, "对象状态超过 24000 字符");
 export const capabilities = [
+  "qq",
   "bili",
   "heybox",
   "browser",
@@ -74,6 +76,7 @@ const baseProperties = z
     installMB: z.number().positive().max(1e9).optional(),
     rotations: z.array(turnAngle).min(1).max(4),
     consumable: z.boolean(),
+    handheld: z.boolean().optional(),
   })
   .strict();
 export const propertyPatch = baseProperties.partial();

@@ -1,6 +1,7 @@
+import type { Statement } from "../db/connection";
 import { cabinErrors } from "../config/texts/errors.ts";
 import { createHash } from "node:crypto";
-import { one, stmt } from "../db/connection";
+import { all, one, stmt } from "../db/connection";
 import type { State } from "../content/initial";
 import type { Outcome } from "./action-result";
 import { data, definition, properties, checkDimensions, type Item } from "./cabin-model";
@@ -27,9 +28,9 @@ async function apply(
   host: ObjectHost,
   now: number,
   scope: Item["visibility"],
-  writes: D1PreparedStatement[],
+  writes: Statement[],
 ): Promise<unknown> {
-  if (cmd.op === "help") return manual(cmd);
+  if (cmd.op === "help") return manual(cmd,cabin);
   if (cmd.op === "catalog") return catalogPage(cabin, cmd);
   if (cmd.op === "type" || cmd.op === "define" || cmd.op === "defaults") {
     const current = cabin.types.get(cmd.type);
@@ -54,7 +55,7 @@ async function apply(
     return { type: cmd.type, name: parsed.name };
   }
   if (cmd.op === "create") {
-    if (cmd.type === "cabin") throw Error(cabinErrors.duplicateOrigin);
+    if (cmd.type === "cabin" || cmd.type==="inventory") throw Error(cabinErrors.duplicateOrigin);
     if (cmd.to) cabin.owned(cmd.to.parent);
     const item = cabin.spawn(cmd.type, cmd.to, undefined, scope);
     return {
@@ -140,7 +141,7 @@ async function apply(
 }
 
 // The caller holds the resident lease. Mutations, host writes, receipt and public revision
-// enter the same fenced SQLite batch. A failed attempt discards its in-memory working copy.
+// enter the same fenced PostgreSQL transaction. A failed attempt discards its in-memory working copy.
 export async function cabinAction(
   state: State,
   raw: unknown,
@@ -148,23 +149,83 @@ export async function cabinAction(
   now: number,
   scope: Item["visibility"],
 ) {
-  const cmd = operations.parse(raw),
-    writes: D1PreparedStatement[] = [];
-  const id = "requestId" in cmd ? cmd.requestId : null;
-  const fingerprint = createHash("sha256")
-    .update(JSON.stringify(canonical(cmd)))
-    .digest("hex");
-  if (id) {
-    const old = await one<{ fingerprint: string; outcome: string }>(
+  const original = operations.parse(raw),
+    writes: Statement[] = [];
+  const id = "requestId" in original ? original.requestId : null;
+  const old =
+    id &&
+    (await one<{ fingerprint: string; fingerprint_version: number; outcome: string }>(
       "SELECT * FROM cabin_requests WHERE id=?",
       id,
-    );
-    if (old) {
-      if (old.fingerprint !== fingerprint) throw Error(cabinErrors.reusedRequest);
-      return { outcome: JSON.parse(old.outcome) as Outcome, writes };
-    }
-  }
+    ));
   const cabin = await loadCabin(state);
+  const cmd = structuredClone(original);
+  if ("id" in cmd) cmd.id = cabin.resolve(cmd.id);
+  if ("parent" in cmd && cmd.parent) cmd.parent = cabin.resolve(cmd.parent);
+  if ("to" in cmd && cmd.to) cmd.to.parent = cabin.resolve(cmd.to.parent);
+  if (cmd.op === "update" && cmd.refs) cmd.refs = cmd.refs.map((id) => cabin.resolve(id));
+  const fingerprint = createHash("sha256")
+    .update(JSON.stringify(canonical(old && old.fingerprint_version === 1 ? original : cmd)))
+    .digest("hex");
+  if (old) {
+    if (old.fingerprint !== fingerprint) throw Error(cabinErrors.reusedRequest);
+    if ("id" in cmd && cabin.items.has(cmd.id)) cabin.owned(cmd.id);
+    if ("to" in cmd && cmd.to) cabin.owned(cmd.to.parent);
+    const outcome: Outcome = JSON.parse(old.outcome);
+    if (outcome.result && typeof outcome.result === "object") {
+      const result = outcome.result as Record<string, any>;
+      const erased =
+        old.fingerprint_version === 1
+          ? new Set(
+              (
+                await all<{ id: string }>(`
+        SELECT outcome#>>'{result,removed}' AS id FROM cabin_requests WHERE fingerprint_version=1 AND outcome#>>'{result,removed}' IS NOT NULL
+        UNION SELECT jsonb_array_elements_text(outcome#>'{result,consumed}') FROM cabin_requests WHERE fingerprint_version=1
+        AND jsonb_typeof(outcome#>'{result,consumed}')='array'`)
+              ).map((r) => r.id),
+            )
+          : new Set<string>();
+      const ref = (id: string) => {
+        const current = cabin.resolve(id);
+        if (cabin.items.has(current)) {
+          cabin.owned(current);
+          if (erased.has(id)) return null;
+        }
+        return current;
+      };
+      const ids = [
+        result.id,
+        result.removed,
+        result.from?.parent,
+        result.at?.parent,
+        ...(result.consumed ?? []),
+        ...(result.refs ?? []),
+        ...(result.path ?? []),
+        ...(result.contents ?? []).map((i: Item) => i.id),
+        result.next?.object?.id,
+      ];
+      if (ids.some((id) => typeof id === "string" && ref(id) === null)) {
+        return {
+          outcome: {
+            ...outcome,
+            summary: "这条旧回执涉及曾复用的物件编号，只可按当时的记录回看。",
+            result: { historicalOnly: true, record: result },
+          },
+          writes,
+        };
+      }
+      for (const field of ["id", "removed"])
+        if (typeof result[field] === "string") result[field] = ref(result[field]);
+      for (const field of ["from", "at"])
+        if (result[field]?.parent) result[field].parent = ref(result[field].parent);
+      for (const field of ["refs", "path", "consumed"])
+        if (Array.isArray(result[field])) result[field] = result[field].map(ref);
+      if (Array.isArray(result.contents))
+        for (const child of result.contents) if (typeof child.id === "string") child.id = ref(child.id);
+      if (result.next?.object?.id) result.next.object.id = ref(result.next.object.id);
+    }
+    return { outcome, writes };
+  }
   let outcome: Outcome;
   try {
     const result = await apply(cabin, cmd, host, now, scope, writes);
@@ -202,7 +263,14 @@ export async function cabinAction(
     outcome = { status: "failed", summary: error, result: { error } };
   }
   if (id)
-    writes.push(stmt("INSERT INTO cabin_requests VALUES(?,?,?)", id, fingerprint, JSON.stringify(outcome)));
+    writes.push(
+      stmt(
+        "INSERT INTO cabin_requests(id,fingerprint,outcome,fingerprint_version) VALUES(?,?,?,2)",
+        id,
+        fingerprint,
+        JSON.stringify(outcome),
+      ),
+    );
   return { outcome, writes };
 }
 

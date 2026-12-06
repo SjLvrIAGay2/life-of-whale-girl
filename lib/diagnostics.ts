@@ -22,7 +22,7 @@ export function actionProblem(error: unknown): string {
       default: return "请检查 " + field + " 的写法";
     }
   }
-  if (error instanceof Error && error.name === "Error" && !("code" in error) && !/^(?:D1_|SQLITE_)/.test(error.message) &&
+  if (error instanceof Error && error.name === "Error" && !("code" in error) &&
       /^[^\r\n]*[\u3400-\u9fff][^\r\n]*$/.test(error.message)) return error.message.slice(0, 240);
   if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) return "这次等待太久，可以稍后再试。";
   return "暂时无法完成，可以稍后再试。";
@@ -37,7 +37,7 @@ export function failureReason(error: unknown) {
   if (!(error instanceof Error)) return "unknown_error";
   const message = error.message;
   if (/^[\u3400-\u9fff\s，。()（）0-9]{1,80}$/.test(message) ||
-      /^(?:Mirror HTTP \d{3}|Public images are pending|Resident database path changed; live data saved in recovery|Invalid resident backup)$/.test(message))
+      /^(?:Mirror HTTP \d{3}|Public images are pending|pg_dump 执行失败|pg_restore 执行失败)$/.test(message))
     return message;
   const code = (error as NodeJS.ErrnoException).code ??
     (error.cause as NodeJS.ErrnoException | undefined)?.code;

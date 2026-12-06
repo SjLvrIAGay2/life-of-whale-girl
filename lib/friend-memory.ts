@@ -1,3 +1,4 @@
+import type { Statement } from "../db/connection";
 import { promiseDue } from "./promise-timing";
 import { numbers } from "../config/numbers.ts";
 import { friendMemoryErrors } from "../config/texts/errors.ts";
@@ -20,8 +21,8 @@ const text = (v: unknown, length: number) => typeof v === "string" ? v.trim().sl
 export type SourceLine = Pick<ChatLine,"id"|"made"|"body"|"side"> & {peer?:string};
 export async function friendCard(scope: string, now=Date.now()) {
   const facts = await all<Memory>(`SELECT * FROM (
-    SELECT m.*, ROW_NUMBER() OVER(PARTITION BY topic ORDER BY m.made DESC,original.rowid DESC,m.rowid DESC) AS position
-    FROM memories m LEFT JOIN messages original ON original.id=substr(json_extract(m.evidence,'$[0]'),9)
+    SELECT m.*, ROW_NUMBER() OVER(PARTITION BY topic ORDER BY m.made DESC,original.ordinal DESC,m.ordinal DESC) AS position
+    FROM memories m LEFT JOIN messages original ON original.id=substr((m.evidence::jsonb#>>'{0}'),9)
     WHERE m.scope=? AND m.kind='profile' AND m.hidden=0 AND (m.expires IS NULL OR m.expires>?)
   ) WHERE position=1 AND resolved=0 ORDER BY topic='称呼' DESC,made DESC`,scope,now);
   const promises = await all<Memory>(`SELECT * FROM memories WHERE scope=? AND kind='promise' AND resolved=0 AND hidden=0
@@ -43,20 +44,20 @@ export async function visibleFriendCard(identity:string,offset=0,limit=64) {
   const evidence=(m:Memory):string[]=>[...new Set<string>([...JSON.parse(m.evidence),...(m.closed_by?[m.closed_by]:[])])];
   const ids=[...new Set(items.flatMap(evidence))];
   const sources=ids.length?await all<{ref:string;body:string;side:string;made:number}>(`SELECT CASE side WHEN 'in' THEN 'chat-in-' ELSE 'chat-out-' END || id AS ref,body,side,made
-    FROM messages WHERE withheld=0 AND peer IN (${peers.map(()=>"?").join(",")}) AND ref IN (SELECT value FROM json_each(?))
+    FROM messages WHERE withheld=0 AND peer IN (${peers.map(()=>"?").join(",")}) AND ('chat-'||side||'-'||id) IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))
     UNION ALL SELECT q.id,q.body,l.side,l.made FROM memories q JOIN messages l ON q.source='chat-'||l.side||'-'||l.id
-      WHERE q.scope=? AND q.kind='source_quote' AND q.hidden=0 AND l.withdrawn=0 AND l.peer IN (SELECT value FROM json_each(?))
-        AND q.id IN (SELECT value FROM json_each(?))`,...peers,JSON.stringify(ids),scope,JSON.stringify(peers),JSON.stringify(ids)):[];
+      WHERE q.scope=? AND q.kind='source_quote' AND q.hidden=0 AND l.withdrawn=0 AND l.peer IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))
+        AND q.id IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))`,...peers,JSON.stringify(ids),scope,JSON.stringify(peers),JSON.stringify(ids)):[];
   const sourceMap=new Map(sources.map(s=>[s.ref,s]));
   const pictures=await all<{id:string;title:string;ref:string}>(`SELECT DISTINCT d.id,d.title,'chat-in-'||j.origin AS ref FROM art_jobs j JOIN drawings d ON d.id=j.art
-    WHERE j.scope=? AND d.scope=? AND j.state='done' AND ('chat-in-'||j.origin) IN (SELECT value FROM json_each(?))`,scope,scope,JSON.stringify(ids));
+    WHERE j.scope=? AND d.scope=? AND j.state='done' AND ('chat-in-'||j.origin) IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))`,scope,scope,JSON.stringify(ids));
   return items.map(m=>({id:m.id,kind:m.kind,topic:m.topic,body:m.body,when:m.kind==="promise"?m.quote:null,
     due:m.due?shanghaiDate(m.due):null,status:m.resolved || (m.kind==="followup" && m.expires && m.expires<=Date.now()?3:0),category:m.category,expires:m.expires,
     art:pictures.filter(p=>evidence(m).includes(p.ref)).map(({id,title})=>({id,title})),
     sources:evidence(m).flatMap(id=>{ const s=sourceMap.get(id);return s?[{side:s.side,body:s.body,made:s.made}]:[]; })}));
 }
 export function profileWrites(scope: string, raw: unknown, lines: SourceLine[], limit=16) {
-  const writes: D1PreparedStatement[] = [];
+  const writes: Statement[] = [];
   if (!Array.isArray(raw)) return writes;
   for (const item of raw.slice(0,limit)) {
     if (!item || !Number.isInteger(item.source)) continue;
@@ -78,10 +79,10 @@ export function profileWrites(scope: string, raw: unknown, lines: SourceLine[], 
     }
     if (category==="habit") {
       writes.push(memory({id:id+"-observation",scope,kind:"habit_sample",body:quote,topic,quote,evidence:JSON.stringify(["chat-in-"+line.id])},line.made).write);
-      writes.push(stmt(`INSERT OR IGNORE INTO memories(id,made,scope,kind,body,topic,quote,category,evidence,source,resolved)
-        SELECT ?,?,?, 'profile',?,?,?,'habit',json_group_array(json_extract(evidence,'$[0]')),'',0 FROM memories
+      writes.push(stmt(`INSERT INTO memories(id,made,scope,kind,body,topic,quote,category,evidence,source,resolved)
+        SELECT ?,?,?, 'profile',?,?,?,'habit',jsonb_agg((evidence::jsonb#>>'{0}')),'',0 FROM memories
         WHERE scope=? AND kind='habit_sample' AND topic=? AND hidden=0 AND made<=?
-        HAVING count(DISTINCT date(made/1000,'unixepoch','+8 hours'))>=2`,id,line.made,scope,"可能有这个习惯："+value,topic,quote,scope,topic,line.made));
+        HAVING count(DISTINCT (to_timestamp(made/1000.0) AT TIME ZONE 'Asia/Shanghai')::date)>=2 ON CONFLICT DO NOTHING`,id,line.made,scope,"可能有这个习惯："+value,topic,quote,scope,topic,line.made));
       continue;
     }
     writes.push(memory({id,scope,kind:"profile",body:value || quote,category,expires,topic,quote,resolved:item.remove===true?1:0,
@@ -98,13 +99,13 @@ export const pendingFriendLetters = `FROM messages l LEFT JOIN memories c ON c.i
   AND (l.reviewed=0 OR (c.kind='conversation' AND COALESCE(p.value,'0')<>'-1'))`;
 
 export async function reviewFriendBatch(now: number) {
-  const first = await one<{peer:string;reviewed:number}>("SELECT l.peer,l.reviewed "+pendingFriendLetters+" ORDER BY l.reviewed,l.made,l.rowid LIMIT 1");
+  const first = await one<{peer:string;reviewed:number}>("SELECT l.peer,l.reviewed "+pendingFriendLetters+" ORDER BY l.reviewed,l.made,l.ordinal LIMIT 1");
   if (!first) return [];
   const identity = await identityFor(first.peer), scope = "chat:"+identity;
   const [peers,overrides,avoid,epoch] = await Promise.all([relatedPeers(identity),currentOverrides(),avoidedTerms(scope),ruleVersion(scope)]);
   const n=numbers.read(overrides), reviewProfile=first.reviewed===0;
-  const rows = await all<SourceLine & {offset:number}>("SELECT l.id,l.made,l.side,l.body,MAX(0,CAST(COALESCE(p.value,'0') AS INTEGER)) AS offset "+pendingFriendLetters+
-    " AND l.reviewed=? AND l.peer IN (SELECT value FROM json_each(?)) ORDER BY l.made,l.rowid LIMIT ?",
+  const rows = await all<SourceLine & {offset:number}>("SELECT l.id,l.made,l.side,l.body,GREATEST(0,CAST(COALESCE(p.value,'0') AS INTEGER)) AS offset "+pendingFriendLetters+
+    " AND l.reviewed=? AND l.peer IN (SELECT value FROM jsonb_array_elements_text(?::jsonb)) ORDER BY l.made,l.ordinal LIMIT ?",
     first.reviewed,JSON.stringify(peers),n.friendReviewCount);
   if (!rows.length) return [];
   const card = reviewProfile ? cardContext(await friendCard(scope,now)).facts : [];
@@ -140,7 +141,7 @@ export async function reviewFriendBatch(now: number) {
       THEN revision ELSE NULL END WHERE id=?`,scope,epoch,residentId),
     ...(reviewProfile ? profileWrites(scope,answer.profile,lines,n.friendReviewCount) : []),
     ...styleWrites(scope,answer.expressions,samples,now,n.sleepLessonCount,avoid),
-    stmt("UPDATE messages SET reviewed=1 WHERE id IN (SELECT value FROM json_each(?))",JSON.stringify(completed)),
+    stmt("UPDATE messages SET reviewed=1 WHERE id IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))",JSON.stringify(completed)),
     styleReviewProgress(offsets),
   ];
 }
@@ -148,11 +149,11 @@ export async function reviewFriendBatch(now: number) {
 // Old versions assigned every commitment a 24-hour deadline. Only the
 // original friend's exchange can supply a replacement for that guessed date.
 export async function reviewLegacyPromise(now:number) {
-  const p=await one<Memory>("SELECT * FROM memories WHERE hidden=0 AND scope LIKE 'chat:%' AND kind='promise' AND topic IS NULL AND resolved=0 ORDER BY made,rowid LIMIT 1");
+  const p=await one<Memory>("SELECT * FROM memories WHERE hidden=0 AND scope LIKE 'chat:%' AND kind='promise' AND topic IS NULL AND resolved=0 ORDER BY made,ordinal LIMIT 1");
   if(!p) return [];
   const peers=await relatedPeers(p.scope.slice(5));
   const lines=await all<SourceLine>("SELECT id,side,body,made FROM messages WHERE withheld=0 AND peer IN ("+peers.map(()=>"?").join(",")+
-    ") AND (('chat-out-'||id) IN (SELECT value FROM json_each(?)) OR (made<=? AND made>=?)) ORDER BY ABS(made-?),rowid LIMIT 12",
+    ") AND (('chat-out-'||id) IN (SELECT value FROM jsonb_array_elements_text(?::jsonb)) OR (made<=? AND made>=?)) ORDER BY ABS(made-?),ordinal LIMIT 12",
     ...peers,p.evidence,p.made,p.made-6*3600000,p.made);
   const original=new Set<string>(JSON.parse(p.evidence));
   let when:string|null=null, due:number|null=null;
@@ -173,7 +174,7 @@ type QQPromiseChanges = {create?:Memory; reschedule?:Reschedule[]};
 
 function applyReschedule(scope:string, change:Reschedule) {
   return [
-    stmt("UPDATE memories SET due=?,quote=?,evidence=json_insert(evidence,'$[#]',?) WHERE id=? AND scope=? AND kind='promise' AND resolved=0",
+    stmt("UPDATE memories SET due=?,quote=?,evidence=evidence || jsonb_build_array(?::text) WHERE id=? AND scope=? AND kind='promise' AND resolved=0",
       change.due,change.when,change.evidence,change.id,scope),
     stmt("DELETE FROM channel_state WHERE id=?", "promise-check/" + change.id),
     stmt("UPDATE art_jobs SET due=COALESCE(?,due) WHERE scope=? AND promise_id=? AND state IN ('pending','ready')",change.due,scope,change.id),
@@ -195,7 +196,7 @@ export async function qqPromiseChanges(messageId:string, confirmed:boolean, scop
       writes.push(stmt(`WITH finished AS (${completed}) UPDATE memories SET
         closed_by=(SELECT 'chat-out-'||id FROM finished),
         resolved=(SELECT CASE WHEN peer LIKE 'qq-%' AND COALESCE(state,'')<>'sent' THEN 0 ELSE 1 END FROM finished),
-        evidence=json_insert(evidence,'$[#]',(SELECT proof.id FROM finished f JOIN memories proof ON proof.source='/picture/'||f.art WHERE proof.scope=? AND proof.hidden=0 LIMIT 1))
+        evidence=evidence || jsonb_build_array((SELECT proof.id FROM finished f JOIN memories proof ON proof.source='/picture/'||f.art WHERE proof.scope=? AND proof.hidden=0 LIMIT 1))
         WHERE id=? AND scope=? AND hidden=0 AND resolved=0 AND EXISTS(SELECT 1 FROM finished WHERE peer NOT LIKE 'qq-%' OR state IS NULL OR state IN ('sending','retry','sent'))`,
         scope,changes.create.id,scope,changes.create.id,scope));
     }
@@ -205,7 +206,7 @@ export async function qqPromiseChanges(messageId:string, confirmed:boolean, scop
 }
 
 export function commitmentWrites(scope:string, response:any, active:Memory[], incoming:SourceLine[], outgoing:SourceLine[], now:number, actionEvidence:Memory[],drawingJob?:string) {
-  const writes:D1PreparedStatement[]=[];
+  const writes:Statement[]=[];
   const staged = new Map<string,QQPromiseChanges>();
   function forReceipt(line:SourceLine) {
     if (line.side !== "out" || !line.peer?.startsWith("qq-")) return;
@@ -260,7 +261,7 @@ export function commitmentWrites(scope:string, response:any, active:Memory[], in
     else writes.push(promise.write);
   }
   for (const [id,changes] of staged)
-    writes.push(stmt("INSERT OR REPLACE INTO channel_state VALUES(?,?)","qq-promises/"+id,JSON.stringify(changes)));
+    writes.push(stmt("INSERT INTO channel_state VALUES(?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value","qq-promises/"+id,JSON.stringify(changes)));
   return writes;
 }
 

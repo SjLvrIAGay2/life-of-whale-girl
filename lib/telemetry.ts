@@ -3,6 +3,25 @@ import { dayOf } from "../content/initial";
 import { failureReason } from "./diagnostics";
 import type { State } from "../content/initial";
 
+const memoryTimes=new Map<string,number[]>();
+export async function timeMemory<T>(stage:"text"|"date"|"association"|"encode"|"vector"|"seal"|"withdraw",operation:Promise<T>) {
+  const start=performance.now();
+  try {return await operation;}
+  finally {
+    const times=memoryTimes.get(stage)??[];
+    times.push(performance.now()-start);
+    if (times.length>256) times.shift();
+    memoryTimes.set(stage,times);
+  }
+}
+export function memoryLatencies() {
+  return Object.fromEntries([...memoryTimes].map(([stage,times])=>{
+    const ordered=[...times].sort((a,b)=>a-b);
+    const percentile=(q:number)=>Math.round(ordered[Math.ceil(q*ordered.length)-1]*100)/100;
+    return [stage,{samples:ordered.length,p50Ms:percentile(0.5),p95Ms:percentile(0.95)}];
+  }));
+}
+
 export function workInputTrace(value:unknown) {
   const raw=value && typeof value==="object" ? value as Record<string,unknown> : {};
   const result:Record<string,string|number>={};
@@ -46,17 +65,17 @@ export async function measured<T>(task:string,model:string,now:number,fn:(receip
   }
 }
 export function trace(scope:string,now:number,status:string,details:Record<string,unknown>,id=crypto.randomUUID() as string) {
-  return stmt("INSERT OR REPLACE INTO reply_turns VALUES(?,?,?,?,?)",id,scope,now,status,JSON.stringify(details));
+  return stmt("INSERT INTO reply_turns VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET scope=excluded.scope,made=excluded.made,status=excluded.status,details=excluded.details",id,scope,now,status,JSON.stringify(details));
 }
 export async function diagnostics(now=Date.now()) {
   const since=Date.parse(dayOf(now)+"T00:00:00+08:00");
   const [turns,metrics,usage,jobs,health]=await Promise.all([
     all<{id:string;made:number;status:string;details:string;receipts:string;deliveryStats:string}>(`SELECT t.id,t.made,t.status,t.details,
-      (SELECT group_concat(COALESCE(d.state,'queued'),',') FROM messages m LEFT JOIN deliveries d ON d.id=m.id
+      (SELECT string_agg(COALESCE(d.state,'queued'),',') FROM messages m LEFT JOIN deliveries d ON d.id=m.id
         WHERE m.batch_id=t.id AND m.side='out' AND (m.peer LIKE 'qq-%' OR d.id IS NOT NULL)) AS receipts,
-      (SELECT json_group_array(json(c.value)) FROM messages m JOIN channel_state c ON c.id='delivery-time/'||m.id
-        WHERE m.batch_id=t.id ORDER BY m.seq) AS deliveryStats FROM reply_turns t ORDER BY t.made DESC,t.rowid DESC LIMIT 40`),
-    all("SELECT task,model,count(*) AS calls,sum(status<>'ok') AS failures,round(avg(elapsed)) AS latency,sum(input) AS input,sum(output) AS output,group_concat(cost,', ') AS charges FROM model_usage WHERE made>=? GROUP BY task,model",since),
+      (SELECT coalesce(jsonb_agg(c.value::jsonb ORDER BY m.seq),'[]') FROM messages m JOIN channel_state c ON c.id='delivery-time/'||m.id
+        WHERE m.batch_id=t.id) AS "deliveryStats" FROM reply_turns t ORDER BY t.made DESC,t.ordinal DESC LIMIT 40`),
+    all("SELECT task,model,count(*) AS calls,count(*) FILTER (WHERE status<>'ok') AS failures,round(avg(elapsed)) AS latency,sum(input) AS input,sum(output) AS output,string_agg(cost,', ') AS charges FROM model_usage WHERE made>=? GROUP BY task,model",since),
     one<{calls:number}>("SELECT CASE WHEN budget_day=? THEN calls ELSE 0 END AS calls FROM resident LIMIT 1",dayOf(now)),
     all("SELECT id,state,attempts,made,due,detail FROM art_jobs ORDER BY made DESC LIMIT 16"),
     all<{id:string;value:string}>("SELECT id,value FROM channel_state WHERE id LIKE 'health/%' OR id IN ('qq-ready','clock-health','bridge-health')"),

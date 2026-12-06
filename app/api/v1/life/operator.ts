@@ -1,3 +1,4 @@
+import type { Statement } from "../../../../db/connection";
 import { apiErrors } from "../../../../config/texts/errors.ts";
 import { numbers } from "../../../../config/numbers.ts";
 import { env } from "cloudflare:workers";
@@ -31,7 +32,7 @@ export async function operatorRequest(op: string, req: Request) {
     b.key.length < 512
   ) {
     await stmt(
-      "INSERT OR REPLACE INTO channel_state VALUES(?,?)",
+      "INSERT INTO channel_state VALUES(?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
       op,
       createHash("sha256").update(b.key).digest("hex"),
     ).run();
@@ -67,7 +68,7 @@ export async function operatorRequest(op: string, req: Request) {
       await recall(
         ["public", "self"],
         String(b.cue ?? "").slice(0, 200),
-        Date.now(),
+        Date.now(), [], true,
       ),
     );
   }
@@ -111,7 +112,7 @@ export async function operatorRequest(op: string, req: Request) {
     if (!token) return json({ error: apiErrors.busy }, 409);
     try {
       const { state } = await house();
-      const writes:D1PreparedStatement[]=[];
+      const writes:Statement[]=[];
       if (op === "room") writes.push(...(await arrange(state,b)).writes);
       else {
         if (

@@ -124,6 +124,7 @@ export async function runBehavior(
   const capability = b.capability;
   if (capability === "bili" || capability === "heybox")
     return read({ source: capability, ...mediaInputs[capability].parse(args ?? {}) });
+  if (capability === "qq") { empty.parse(args ?? {}); return { app: "QQ" }; }
   if (capability === "website") {
     const command = websiteArgs.parse(args ?? {});
     return preview ? { preview: true, op: command.op } : host.website(command);

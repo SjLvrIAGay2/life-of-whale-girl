@@ -19,11 +19,11 @@ export async function currentRest(state: State, now: number): Promise<RestSessio
     return {since:detail.rest.since,posture};
   // Older releases stored each continuation separately. Reconstruct only adjacent, matching rests.
   let since = row.made;
-  const interruption=await one<{at:number|null}>(`SELECT max(json_extract(value,'$.at')) AS at FROM channel_state
-    WHERE id LIKE 'activity-decision/%' AND json_extract(value,'$.outcome.action')<>'rest'
-    AND json_extract(value,'$.at')<?`,row.made);
+  const interruption=await one<{at:number|null}>(`SELECT max((whale_json(value)#>>'{at}')::bigint) AS at FROM channel_state
+    WHERE id LIKE 'activity-decision/%' AND (whale_json(value)#>>'{outcome,action}')<>'rest'
+    AND (whale_json(value)#>>'{at}')::bigint<?`,row.made);
   const older = await all<{made:number;until:number;detail:string}>(
-    "SELECT made,until,detail FROM activities WHERE made<? ORDER BY made DESC,rowid DESC LIMIT 100", row.made);
+    "SELECT made,until,detail FROM activities WHERE made<? ORDER BY made DESC,ordinal DESC LIMIT 100", row.made);
   for (const prior of older) {
     const previous = JSON.parse(prior.detail).detail;
     if (previous?.kind !== "rest" || previous.description !== detail.description || Math.abs(prior.until-since)>1000 ||

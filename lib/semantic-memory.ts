@@ -1,63 +1,73 @@
-import { numbers } from "../config/numbers.ts";
 import { env } from "cloudflare:workers";
-import { all, db, stmt } from "../db/connection";
+import { createHash } from "node:crypto";
+import { numbers } from "../config/numbers";
+import { all, one, query, transaction } from "../db/connection";
 import { currentOverrides } from "../db/resident";
 import type { Memory } from "../db/memories";
+import { timeMemory } from "./telemetry";
 
-let indexing: Promise<number> | undefined;
-export function indexMemories() {
-  if (indexing) return indexing;
-  indexing = indexBatch().finally(() => { indexing = undefined; });
-  return indexing;
+export function vectorLiteral(vector: Float32Array) {
+  if (vector.length!==512 || !vector.every(Number.isFinite) || !vector.some(x=>x!==0))
+    throw Error("编码器返回无效的 512 维向量");
+  return "["+Array.from(vector).join(",")+"]";
 }
-async function indexBatch() {
+
+export async function indexMemories() {
   const encoder = env.WHALE_MEMORY_EMBED;
   if (!encoder) return 0;
-  const n=numbers.read(await currentOverrides());
-  const rows = await all<{id:string;body:string}>(`SELECT m.id,m.body FROM memories m
-    LEFT JOIN memory_vectors v ON v.id=m.id AND v.model=?
-    WHERE v.id IS NULL AND m.hidden=0 AND m.kind NOT IN ('access','working','profile','habit_sample','source_quote') ORDER BY m.rowid LIMIT ?`, encoder.model,n.indexRecords);
-  if (!rows.length) return 0;
-  const vectors:Float32Array[]=[];
-  for(let i=0;i<rows.length;i+=n.embeddingBatch)
-    vectors.push(...await encoder.encode(rows.slice(i,i+n.embeddingBatch).map(row=>row.body.slice(0,n.indexedChars))));
-  await db().batch(rows.map((row,i) => stmt(
-    "INSERT OR REPLACE INTO memory_vectors SELECT id,?,? FROM memories WHERE hidden=0 AND id=? AND body=?",
-    encoder.model, new Uint8Array(vectors[i].buffer,vectors[i].byteOffset,vectors[i].byteLength), row.id, row.body,
-  )));
-  return rows.length;
+  const n = numbers.read(await currentOverrides()), token=crypto.randomUUID();
+  const rows = await transaction(async () => {
+    // A new encoder version needs its own jobs even when the content has not changed.
+    await query(`INSERT INTO memory_tasks(id,kind,scope,object_id,input_version,algorithm)
+      SELECT 'encode/'||m.id||'/'||m.content_version||'/'||?::text,'embed',m.scope,m.id,m.content_version,?::text FROM available_memories m
+      WHERE m.kind NOT IN ('access','working','profile','habit_sample','source_quote')
+      AND (m.expires IS NULL OR m.expires>?) AND NOT EXISTS(SELECT 1 FROM memory_embeddings e WHERE
+        e.memory_id=m.id AND e.model_id=? AND e.content_version=m.content_version)
+      AND NOT EXISTS(SELECT 1 FROM memory_tasks j WHERE j.id='encode/'||m.id||'/'||m.content_version||'/'||?::text)
+      ORDER BY m.ordinal LIMIT ? ON CONFLICT DO NOTHING`,[encoder.model,encoder.model,Date.now(),encoder.model,encoder.model,n.indexRecords]);
+    return all<{id:string;body:string;content_version:number;job:string}>(`WITH picked AS (
+      SELECT j.id AS job,m.id,m.body,m.content_version FROM memory_tasks j JOIN available_memories m
+        ON j.object_id=m.id AND j.input_version=m.content_version AND j.algorithm=?
+      WHERE j.kind='embed' AND (j.status='ready' OR (j.status='leased' AND j.lease_until<=now()))
+      AND (m.expires IS NULL OR m.expires>?) ORDER BY j.created LIMIT ? FOR UPDATE OF j SKIP LOCKED)
+      UPDATE memory_tasks j SET token=?,status='leased',lease_until=now()+interval '2 minutes',attempts=attempts+1
+      FROM picked p WHERE j.id=p.job RETURNING p.*`,encoder.model,Date.now(),n.indexRecords,token);
+  });
+  let saved=0;
+  for (let i=0;i<rows.length;i+=n.embeddingBatch) {
+    const group=rows.slice(i,i+n.embeddingBatch);
+    const vectors=await encoder.encode(group.map(r=>r.body.slice(0,n.indexedChars)));
+    if (vectors.length!==group.length) throw Error("编码批次条数不符");
+    await transaction(async () => {
+      for (const [j,row] of group.entries()) {
+        const written=await one(`INSERT INTO memory_embeddings(memory_id,model_id,embedding,body_digest,content_version)
+          SELECT m.id,?,?::vector(512),?,m.content_version FROM available_memories m JOIN memory_tasks t ON t.id=?
+          WHERE m.id=? AND m.content_version=? AND t.token=? AND t.lease_until>now() FOR SHARE OF m
+          ON CONFLICT(memory_id,model_id) DO UPDATE SET embedding=excluded.embedding,body_digest=excluded.body_digest,
+            content_version=excluded.content_version RETURNING memory_id`,encoder.model,vectorLiteral(vectors[j]),
+          createHash("sha256").update(row.body).digest("hex"),row.job,row.id,row.content_version,token);
+        if (written) saved++;
+        await query("UPDATE memory_tasks SET status=?,token=NULL,lease_until=NULL WHERE id=? AND token=?",
+          [written?"done":"stale",row.job,token]);
+      }
+    });
+  }
+  return saved;
 }
-export async function semanticHits(scopes: string[], cue: string, excludeIds: string[] = [], kind?: "style") {
-  const encoder = env.WHALE_MEMORY_EMBED;
+
+export type TimeRange = {from:number;until:number;observed:boolean};
+export async function semanticHits(scopes:string[], cue:string, excludeIds:string[]=[], kind?:"style",
+                                   range?:TimeRange, now=Date.now()) {
+  const encoder=env.WHALE_MEMORY_EMBED;
   if (!encoder || !cue.trim() || !scopes.length) return [];
   const n=numbers.read(await currentOverrides());
-  const [query] = await encoder.encode([cue.slice(0,n.queryChars)],true);
-  const candidates: {id:string;score:number}[] = [];
-  const scopeSQL = scopes.map(() => "?").join(",");
-  const excluded = new Set(excludeIds);
-  let cursor = 0;
-  for (;;) {
-    const rows = await all<{cursor:number;id:string;vector:Uint8Array}>(`SELECT m.rowid AS cursor,m.id,v.vector
-      FROM memories m JOIN memory_vectors v ON v.id=m.id WHERE m.rowid>? AND v.model=?
-      AND m.scope IN (${scopeSQL}) AND m.hidden=0 AND ${kind==="style" ? "m.kind='style'" : "m.kind NOT IN ('style','profile','habit_sample','source_quote')"} AND (m.kind<>'promise' OR m.resolved=0)
-      ORDER BY m.rowid LIMIT 160`, cursor, encoder.model,...scopes);
-    for (const row of rows) {
-      if (excluded.has(row.id)) continue;
-      const bytes = Uint8Array.from(row.vector);
-      if (bytes.length !== query.byteLength) continue;
-      const values = new Float32Array(bytes.buffer);
-      let score = 0;
-      for (let i=0;i<values.length;i++) score += query[i] * values[i];
-      candidates.push({id:row.id,score});
-    }
-    candidates.sort((a,b)=>b.score-a.score);
-    candidates.splice(n.memoryCount);
-    if (rows.length < 160) break;
-    cursor = rows[rows.length-1].cursor;
-  }
-  if (!candidates.length) return [];
-  const memories = await all<Memory>("SELECT * FROM memories WHERE id IN ("+
-    candidates.map(()=>"?").join(",")+") AND scope IN ("+scopeSQL+")", ...candidates.map(c=>c.id), ...scopes);
-  const byId = new Map(memories.map(m=>[m.id,m]));
-  return candidates.flatMap(c => { const m=byId.get(c.id); return m ? [{memory:m,score:c.score}] : []; });
+  const [vector]=await timeMemory("encode",encoder.encode([cue.slice(0,n.queryChars)],true));
+  const column=range?.observed?"observed_at":"occurred_at";
+  const rows=await timeMemory("vector",all<Memory & {score:number}>(`SELECT m.*, 1-(e.embedding <=> $1::vector(512)) AS score
+    FROM memory_embeddings e JOIN recallable_memories m ON m.id=e.memory_id AND m.content_version=e.content_version
+    WHERE e.model_id=$2 AND m.scope=ANY($3::text[]) AND m.id<>ALL($4::text[]) AND (m.expires IS NULL OR m.expires>$5)
+      AND ${kind==="style"?"m.kind='style'":"m.kind<>'style'"} AND ($6::timestamptz IS NULL OR m.${column}>=$6 AND m.${column}<$7)
+    ORDER BY e.embedding <=> $1::vector(512),m.id LIMIT $8`,vectorLiteral(vector),encoder.model,scopes,excludeIds,now,
+    range?new Date(range.from):null,range?new Date(range.until):null,Math.max(48,n.memoryCount)));
+  return rows.filter(row=>row.score>=n.memorySimilarity).map(memory=>({memory,score:memory.score}));
 }

@@ -1,6 +1,13 @@
 # 默认忽略所有路径。新增业务文件时，在对应分组放行文件及其父目录。
 *
 
+# 忽略内容目录
+/docs/
+/dist/
+/outputs/
+/node_modules/
+/.weangler/
+
 # 仓库说明、依赖和构建配置
 !/.gitignore
 !/README.md
@@ -58,6 +65,7 @@
 !/lib/activity-instructions.ts
 !/lib/atelier.ts
 !/lib/cabin-behavior.ts
+!/lib/cabin-migration.ts
 !/lib/cabin-model.ts
 !/lib/cabin-space.ts
 !/lib/cabin-store.ts
@@ -117,22 +125,27 @@
 !/lib/media/heybox.ts
 !/lib/life/
 !/lib/life/turn.ts
-!/lib/life/mood.ts
-!/lib/life/action-schema.ts
 !/lib/life/memory-recall.ts
-!/lib/life/settings.ts
 !/lib/life/painting-queue.ts
-!/lib/life/bedroom.ts
-!/lib/life/chat-response.ts
-!/lib/life/inbox-turn.ts
-!/lib/life/choose-action.ts
 !/lib/life/tick.ts
-!/lib/life/plan-progress.ts
-!/lib/life/execute.ts
-!/lib/life/journal.ts
-!/lib/life/reading.ts
-!/lib/life/tool-actions.ts
-!/lib/life/object-action.ts
+!/lib/life/awake.ts
+!/lib/life/context.ts
+!/lib/life/associations.ts
+!/lib/life/cues.ts
+!/lib/life/react-model.ts
+!/lib/life/react-tools.ts
+!/lib/life/physical.ts
+!/lib/life/scene-tools.ts
+!/lib/life/mounted-tools.ts
+!/lib/life/app-pages.ts
+!/lib/life/media-tools.ts
+!/lib/life/site-tools.ts
+!/lib/life/tool-options.ts
+!/lib/life/scene-actions.ts
+!/lib/life/life-events.ts
+!/lib/life/sleep-archive.ts
+!/lib/life/books.ts
+!/lib/life/life-actions.ts
 !/lib/cabin-furniture.ts
 !/lib/public-page.ts
 !/lib/promise-timing.ts
@@ -140,7 +153,6 @@
 !/lib/qq/credentials.ts
 !/lib/qq/webhook.ts
 !/lib/qq/pairing.ts
-!/lib/qq/inbox-turn.ts
 !/lib/qq/inbox.ts
 !/lib/qq/delivery.ts
 !/lib/studio/
@@ -261,16 +273,19 @@
 !/runtime/public-archive.mjs
 !/runtime/qq-codec.mjs
 !/runtime/recovery.mjs
+!/runtime/save-package.mjs
 !/runtime/resident.mjs
 !/runtime/web.mjs
 !/runtime/website.tsx
 !/runtime/resident/
 !/runtime/resident/migrations.mjs
+!/runtime/resident/awake-report.mjs
 !/runtime/resident/import-save.mjs
 !/runtime/resident/health.mjs
 !/runtime/resident/mirror.mjs
 !/runtime/resident/clock.mjs
 !/runtime/resident/qq-gateway.mjs
+!/runtime/resident/qq-socket.mjs
 !/runtime/resident/http.mjs
 !/runtime/public-mirror.mjs
 
@@ -279,6 +294,8 @@
 !/scripts/bridge-http.mjs
 !/scripts/bridge-http.ps1
 !/scripts/build-verified.sh
+!/scripts/package-save.mjs
+!/scripts/export-archive.sql
 !/scripts/execution-profile.mjs
 !/scripts/install-ci.mjs
 !/scripts/install-ci.sh
@@ -301,21 +318,21 @@
 !/scripts/vite/sites-vite-plugin.LICENSE
 !/scripts/vite/sites-vite-plugin.ts
 
-# 业务回归测试
-!/tests/
-!/tests/bili-subtitle-progress.test.mjs
-!/tests/bili-subtitles.test.mjs
-!/tests/chat-sleep-timing.test.mjs
-!/tests/media-sources.test.mjs
-!/tests/resident-fixture.mjs
-!/tests/life-turn.test.mjs
-!/tests/life-api.test.mjs
-!/tests/resident-migration.test.mjs
-!/tests/qq-delivery.test.mjs
-!/tests/cabin-command.test.mjs
-!/tests/public-mirror.test.mjs
-
 # 本地依赖包和第三方许可
 !/vendor/
 !/vendor/HEYBOX-LICENSE.txt
 !/vendor/yuki-ui-react-0.1.0.tgz
+
+# 测试、夹具与本地验收脚本
+test/
+tests/
+__tests__/
+test.*
+test-*
+test_*
+*.test.*
+*.spec.*
+*-test.*
+*_test.*
+/scripts/memory-benchmark.mjs
+/scripts/evaluate-memory-model.mjs

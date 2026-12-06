@@ -13,6 +13,12 @@ export class Space {
   constructor(readonly items: Map<string, Item>) {
     for (const item of items.values()) if (item.at) this.index(item, item.at.parent);
   }
+  get rootId() {
+    return [...this.items.values()].find(i => i.type === "cabin" && !i.at)?.id;
+  }
+  fixed(item: Item) {
+    return item.id === this.rootId || item.type === "inventory" && !item.at;
+  }
   private index(item: Item, parent: string) {
     const siblings = this.byParent.get(parent) ?? new Set<Item>();
     siblings.add(item);
@@ -141,12 +147,14 @@ export class Space {
     throw Error(parent.props.name + "：" + reason);
   }
   place(item: Item, dest: Destination, searchOnly = false) {
-    if (item.id === "cabin") throw Error(cabinSpaceErrors.fixedOrigin);
+    if (this.fixed(item)) throw Error(cabinSpaceErrors.fixedOrigin);
     const parent = this.get(dest.parent);
     if (this.path(parent).includes(item)) throw Error(cabinSpaceErrors.cycle);
     this.accessible(item);
     this.accessible(parent);
     const at = this.fit(item, parent, dest, this.openRegion(parent, dest.region));
+    if (parent.type === "inventory" && dest.region === "hand" && this.children(parent.id,"hand").some(i=>i!==item))
+      throw Error("手里已经有物品");
     const old = item.at;
     this.relocate(item, at);
     try {
@@ -201,7 +209,7 @@ export class Space {
       if (
         !item.art ||
         (visible && (!visible.has(item.id) || item.visibility !== "detail")) ||
-        this.path(item).at(-1)?.id !== "cabin"
+        this.path(item).at(-1)?.id !== this.rootId
       )
         continue;
       const [x, y] = this.worldXY(item);
@@ -258,7 +266,7 @@ export class Space {
           if (r && (!("gate" in r) || !r.gate || item.state[r.gate] === true)) visit(child);
         }
     };
-    visit(this.get("cabin"));
+    if (this.rootId) visit(this.get(this.rootId));
     return result;
   }
 }

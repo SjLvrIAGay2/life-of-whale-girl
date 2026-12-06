@@ -3,6 +3,10 @@ import { stmt } from "./connection";
 export type Memory = {
   id: string;
   made: number;
+  occurred_at?: Date;
+  observed_at?: Date;
+  content_version?: number;
+  time_basis?: string;
   scope: string;
   kind: string;
   body: string;
@@ -35,7 +39,7 @@ export function memory(
   return {
     row,
     write: stmt(
-      "INSERT OR IGNORE INTO memories(id,made,scope,kind,body,source,evidence,due,resolved,topic,quote,closed_by,category,expires,details) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      "INSERT INTO memories(id,made,scope,kind,body,source,evidence,due,resolved,topic,quote,closed_by,category,expires,details) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING",
       row.id,
       row.made,
       row.scope,

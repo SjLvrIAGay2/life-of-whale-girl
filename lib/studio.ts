@@ -1,9 +1,10 @@
+import type { Statement } from "../db/connection";
 import { routes } from "../config/routes.ts";
 import { studioErrors } from "../config/texts/errors.ts";
 import { createHash } from "node:crypto";
 import { all, one, stmt } from "../db/connection";
 import { house } from "../db/resident";
-import { defaultSite, programRows, programFrame, type Block, type Site } from "../content/site";
+import { defaultSite, siteBindings, programRows, programFrame, type Block, type Site } from "../content/site";
 import type { PublicHome } from "../content/initial";
 import { validateSite, studioSchema } from "./studio/schema";
 import { reference, save, publishedSite, draftSite } from "./studio/editions";
@@ -18,13 +19,28 @@ function location(blocks: Block[], id: string): { list: Block[]; index: number }
     if (nested) return nested;
   }
 }
+async function checkPublicBindings(site: Site) {
+  const pins = siteBindings(site);
+  const missing = await one(
+    `SELECT 1 WHERE
+    EXISTS(SELECT unnest(?::text[]) EXCEPT SELECT id FROM visible_drawings WHERE scope='public')
+    OR EXISTS(SELECT unnest(?::text[]) EXCEPT SELECT day FROM daily_posts)
+    OR EXISTS(SELECT unnest(?::text[]) EXCEPT SELECT id FROM activities WHERE visibility<>'hidden'
+      AND coalesce((SELECT state->>'sharing' FROM resident WHERE id='whale'),'detail')<>'hidden')`,
+    pins.art,
+    pins.posts.filter((day) => day !== "latest"),
+    pins.activities,
+  );
+  if (missing) throw Error("页面绑定的公开素材已不可见，请重新查看草稿和可用素材");
+}
 export async function editSite(raw: unknown, now: number, home: (site?: Site) => Promise<PublicHome>, audience: "resident" | "operator" = "operator") {
   const q = studioSchema.parse(raw),
-    writes: D1PreparedStatement[] = [];
+    writes: Statement[] = [];
   let site = await draftSite();
   const fingerprint = createHash("sha256").update(JSON.stringify(site)).digest("hex");
   if (q.base && q.base !== fingerprint) throw Error(studioErrors.staleDraft);
   const live = (await reference("live"))?.value ?? "initial";
+  if (q.live!==undefined && live!==q.live) throw Error("上线版本已变化，请重新查看草稿");
   let result: unknown;
   switch (q.op) {
     case "catalog":
@@ -38,14 +54,14 @@ export async function editSite(raw: unknown, now: number, home: (site?: Site) =>
         state.sharing === "hidden"
           ? []
           : await all<{ id: string; made: number; kind: string }>(
-              "SELECT id,made,json_extract(detail,'$.detail.kind') AS kind FROM activities WHERE visibility<>'hidden' AND made>=? AND made<? ORDER BY made DESC,rowid DESC LIMIT 60",
+              "SELECT id,made,(detail::jsonb#>>'{detail,kind}') AS kind FROM activities WHERE visibility<>'hidden' AND made>=? AND made<? ORDER BY made DESC,ordinal DESC LIMIT 60",
               start,
               end,
             );
       result = {
         activities: activities.map((a) => ({ ...a, bind: "activity:" + a.id })),
         art: await all(
-          "SELECT 'art:'||id AS bind,title,made FROM drawings WHERE scope='public' AND made>=? AND made<? ORDER BY made DESC LIMIT 40",
+          "SELECT 'art:'||id AS bind,title,made FROM visible_drawings WHERE scope='public' AND made>=? AND made<? ORDER BY made DESC LIMIT 40",
           start,
           end,
         ),
@@ -65,7 +81,7 @@ export async function editSite(raw: unknown, now: number, home: (site?: Site) =>
           : { site }),
         live,
         versions: await all(
-          "SELECT id,parent,made FROM site_editions ORDER BY made DESC,rowid DESC LIMIT 30",
+          "SELECT id,parent,made FROM site_editions ORDER BY made DESC,ordinal DESC LIMIT 30",
         ),
       };
       break;
@@ -102,6 +118,18 @@ export async function editSite(raw: unknown, now: number, home: (site?: Site) =>
       result = { saved: q.op };
       break;
     }
+    case "layout": {
+      const page=site.pages.find(p=>p.slug===q.page);
+      const found=page && q.id && location(page.blocks,q.id);
+      if (!found) throw Error(studioErrors.missingBlock);
+      const target=found.list[found.index];
+      if (q.mobile) target.mobile={...target.mobile,...q.mobile};
+      if (q.desktop) target.desktop={...target.desktop,...q.desktop};
+      site=validateSite(site);
+      writes.push(save("draft",JSON.stringify(site)));
+      result={page:q.page,id:q.id,mobile:target.mobile,desktop:target.desktop};
+      break;
+    }
     case "place":
     case "move":
     case "remove": {
@@ -123,6 +151,7 @@ export async function editSite(raw: unknown, now: number, home: (site?: Site) =>
         if (q.desktop) block.desktop = q.desktop;
         if (q.mobile) block.mobile = q.mobile;
         const old = list.findIndex((b) => b.id === block.id);
+        if (old !== -1 && audience==="resident") throw Error("目标页面已有同编号区块");
         if (old !== -1) list.splice(old, 1);
         const before = q.before ? list.findIndex((b) => b.id === q.before) : old !== -1 ? old : list.length;
         if (before < 0) throw Error(studioErrors.targetMissing);
@@ -154,6 +183,7 @@ export async function editSite(raw: unknown, now: number, home: (site?: Site) =>
     }
     case "publish": {
       site = validateSite(site);
+      if(audience==="resident")await checkPublicBindings(site);
       if (JSON.stringify(site) === JSON.stringify(validateSite(await publishedSite()))) {
         result = { published: live, changed: false };
         break;
@@ -173,12 +203,13 @@ export async function editSite(raw: unknown, now: number, home: (site?: Site) =>
       const row = await one<{ document: string }>("SELECT document FROM site_editions WHERE id=?", id);
       if (!row && id !== "initial") throw Error(studioErrors.versionMissing);
       site = row ? validateSite(JSON.parse(row.document)) : structuredClone(defaultSite);
+      if(audience==="resident")await checkPublicBindings(site);
       writes.push(save("live", id), save("draft", JSON.stringify(site)));
       result = { restored: id };
       break;
     }
   }
-  return { writes, result };
+  return { writes, result, base:createHash("sha256").update(JSON.stringify(site)).digest("hex"),live };
 }
 
 export { studioCommands, studioSchema, checkProgram } from "./studio/schema";

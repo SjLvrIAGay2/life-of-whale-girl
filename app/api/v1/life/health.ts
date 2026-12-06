@@ -30,6 +30,6 @@ export async function healthProbe(probe: string) {
     }
   }catch(e){status="error";detail=failureReason(e);}
   const result={time:began,status,detail,elapsed:Date.now()-began};
-  await stmt("INSERT OR REPLACE INTO channel_state VALUES(?,?)","health/"+probe,JSON.stringify(result)).run();
+  await stmt("INSERT INTO channel_state VALUES(?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value","health/"+probe,JSON.stringify(result)).run();
   return json(result);
 }

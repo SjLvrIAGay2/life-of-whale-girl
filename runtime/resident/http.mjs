@@ -2,8 +2,6 @@ import { routes } from "../../config/routes.ts";
 import { env } from "../bindings.mjs";
 import { restoreDrill } from "../recovery.mjs";
 import { createServer } from "node:http";
-import { readdirSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { GET, POST } from "../../app/api/v1/life/[operation]/route";
 import { GET as picture } from "../../app/picture/[id]/route";
 import { one } from "../../db/connection";
@@ -25,11 +23,9 @@ export function createResidentServer({ site, mirror, backupResident, after }) {
     if(op==="health" && req.method==="POST" && editor) {
       const {probe}=await req.clone().json();
       if(probe==="restore") {
-        await backupResident(true);
-        const dir=join(dirname(dirname(env.WHALE_DB)),"recovery");
-        const name=readdirSync(dir).filter(x=>/^resident-auto-.*-r\d+\.sqlite$/.test(x)).sort().at(-1);
-        if(!name) return Response.json({error:"尚无可演练的备份"},{status:409});
-        const result=restoreDrill(join(dir,name));await healthRecord("restore",result);return Response.json(result);
+        const backup=await backupResident(true);
+        const result=await restoreDrill(backup.path,env.WHALE_DATABASE_URL);
+        await healthRecord("restore",result);return Response.json(result);
       }
       if(probe==="mirror") {await mirror(true);return Response.json({result:JSON.parse((await one("SELECT value FROM channel_state WHERE id='health/mirror'")).value)});}
     }
@@ -39,7 +35,7 @@ export function createResidentServer({ site, mirror, backupResident, after }) {
     else if (
       u.pathname === routes.life + op && [
         "admin",
-        "clock","studio","home","activity","work-history",
+        "clock","qq","qq-bridge","bridge-key","clock-key","studio","home","activity","work-history",
         "health",
         "qq-config",
         "qq-pair",
@@ -57,7 +53,7 @@ export function createResidentServer({ site, mirror, backupResident, after }) {
     else return Response.json({ error: "未知入口" }, { status: 404 });
     if (req.method === "POST" && response.ok) {
       void mirror();
-      if (["clock","setting", "name", "room"].includes(op)) after(1500);
+      if (["qq","qq-bridge","clock","setting", "name", "room"].includes(op)) after(0);
     }
     return response;
   }
@@ -84,6 +80,7 @@ export function createResidentServer({ site, mirror, backupResident, after }) {
       for (const k of [
         "authorization",
         "x-whale-clock",
+        "x-whale-bridge","x-signature-timestamp","x-signature-ed25519",
         "origin",
         "accept",
         "content-type",

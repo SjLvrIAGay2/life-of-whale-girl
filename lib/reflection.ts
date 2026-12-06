@@ -4,7 +4,7 @@ import { shanghaiDate } from "./promise-timing";
 
 export async function reflectionActivities() {
   const rows = await all<{id:string;made:number;visibility:string;detail:string}>(
-    "SELECT id,made,visibility,detail FROM activities ORDER BY made DESC,rowid DESC LIMIT 10");
+    "SELECT id,made,visibility,detail FROM activities ORDER BY made DESC,ordinal DESC LIMIT 10");
   return rows.map(row => {
     const {detail,remark} = JSON.parse(row.detail) as {detail:Experience;remark?:string};
     return {id:row.id,evidenceId:row.id,made:row.made,visibility:row.visibility,kind:detail.kind,
@@ -26,9 +26,9 @@ export async function reflectionTarget(evidenceId: string | undefined, idea: str
   const memory = await one<{made:number;source:string;category:string|null}>(
     "SELECT made,source,category FROM memories WHERE id=? AND kind='observation' AND scope IN ('self','public')", evidenceId);
   if (memory) {
-    const matches = await all<{id:string}>(`SELECT DISTINCT a.id FROM activities a JOIN json_each(a.detail,'$.detail.items') item
-      WHERE a.made=? AND json_extract(a.detail,'$.detail.kind')='reading'
-      AND json_extract(a.detail,'$.detail.level')=? AND json_extract(item.value,'$.url')=?`,
+    const matches = await all<{id:string}>(`SELECT DISTINCT a.id FROM activities a CROSS JOIN jsonb_array_elements_text(a.detail#>'{detail,items}') item
+      WHERE a.made=? AND (a.detail::jsonb#>>'{detail,kind}')='reading'
+      AND (a.detail::jsonb#>>'{detail,level}')=? AND (item.value::jsonb#>>'{url}')=?`,
       memory.made,memory.category,memory.source);
     if (matches.length === 1) return matches[0].id;
     throw new ReflectionInputError("evidenceId", "这是阅读记忆的编号，暂时无法唯一对应到一次活动。请从 reflection.activities 选择活动编号。");

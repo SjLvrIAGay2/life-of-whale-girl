@@ -4,8 +4,10 @@ import { all, one } from "../../db/connection";
 import { currentOverrides } from "../../db/resident";
 import type { Memory } from "../../db/memories";
 import { shanghaiDate } from "../promise-timing";
-import { semanticHits } from "../semantic-memory";
+import { associated } from "./cues";
+import { semanticHits, type TimeRange } from "../semantic-memory";
 import { savedFailure } from "../action-result";
+import { timeMemory } from "../telemetry";
 import { hour } from "./turn";
 
 export function rankMemories(
@@ -57,65 +59,93 @@ export function rankMemories(
   }
   return chosen;
 }
-export async function recall(scopes: string[], cue: string, now: number, excludeIds: string[] = [], relevantOnly = false, timeCue=cue, count?:number) {
-  const placeholders = scopes.map(() => "?").join(",");
-  const candidateCount = Math.max(90,count ?? 0);
-  const sql = "SELECT * FROM memories WHERE hidden=0 AND (expires IS NULL OR expires>?) AND kind NOT IN ('profile','habit_sample','source_quote','style') AND scope IN (" + placeholders + ")" +
-    (excludeIds.length ? " AND id NOT IN (SELECT value FROM json_each(?))" : "");
-  const bindings = [now,...scopes,...(excludeIds.length?[JSON.stringify(excludeIds)]:[])];
-  const anchor=timeCue.match(/(?:上次|那次)(.{2,18}?)(之前|以前|之后|以后|前|后)/);
-  let temporal:Memory[]=[];
-  if(anchor) {
-    const parts=anchor[1].match(/书桌|电脑|书架|搬家|画完|《[^》]+》|[\p{L}\p{N}]{2,}/gu)??[];
-    const term=anchor[1].match(/书桌|电脑|书架|小屋|画册/)?.[0] || parts.at(-1) || anchor[1];
-    const event=await one<Memory>(sql+" AND kind IN ('event','episode','drawing','observation') AND instr(body,?)>0 ORDER BY made DESC LIMIT 1",...bindings,term);
-    if(event) {
-      const before=/前/.test(anchor[2]);
-      const nearest=await all<Memory>(sql+" AND kind IN ('conversation','episode','drawing','observation','event','manuscript') AND made"+
-        (before?"<? ORDER BY made DESC":">? ORDER BY made")+" LIMIT 30",...bindings,event.made);
-      const wantsMedia=/看|追|读|番剧|分镜|电影|访谈/.test(timeCue.slice((anchor.index??0)+anchor[0].length));
-      const matching=wantsMedia?nearest.filter(m=>m.kind==="observation" || /在看|追番|在追|读到|正在读|分镜|画集|字幕|《/.test(m.body)):[];
-      temporal=[...new Map([...matching,...nearest].map(m=>[m.id,m])).values()].slice(0,4);
-    }
+const dayMs=86400000;
+function daysOrWeeks(raw:string) {
+  if (/^\d+$/.test(raw)) return Number(raw);
+  const digits="零一二三四五六七八九", number=raw.replace("两","二");
+  if (number.length===1 && number!=="十") return digits.indexOf(number);
+  const tens=number.match(/^([一二三四五六七八九]?)十([一二三四五六七八九]?)$/);
+  return tens?(tens[1]?digits.indexOf(tens[1]):1)*10+(tens[2]?digits.indexOf(tens[2]):0):-1;
+}
+export function recallDate(text:string, now:number) {
+  const midnight=Date.parse(dayOf(now)+"T00:00:00+08:00");
+  const match=text.match(/(上上周|上周|这周|本周|上星期|这星期)([一二三四五六日天])|今天|今日|昨天|昨日|前天|大前天|(\d{4})[-年](\d{1,2})[-月](\d{1,2})日?|(\d{1,2})月(\d{1,2})[日号]|(差不多|大约|大概|约)?([一两二三四五六七八九十\d]+)(天|周|星期)前/);
+  if (!match) return {cue:text};
+  const [raw,week,weekday,year,month,date,monthOnly,dayOnly,approx,number,unit]=match;
+  let from=midnight;
+  if (week) {
+    const today=(new Date(midnight+8*3600000).getUTCDay()+6)%7;
+    from+=(("一二三四五六日".indexOf(weekday==="天"?"日":weekday))-today-(week==="上上周"?14:week.startsWith("上")?7:0))*dayMs;
+  } else if (month || monthOnly) {
+    const iso=(year||dayOf(now).slice(0,4))+"-"+(month||monthOnly).padStart(2,"0")+"-"+(date||dayOnly).padStart(2,"0");
+    from=Date.parse(iso+"T00:00:00+08:00");
+    if (!Number.isFinite(from) || dayOf(from)!==iso) return {cue:text};
+  } else if (number) {
+    const n=daysOrWeeks(number);
+    if (!Number.isSafeInteger(n) || n<0 || n>36000) return {cue:text};
+    from-=n*(unit==="天"?1:7)*dayMs;
+  } else from-=({昨天:1,昨日:1,前天:2,大前天:3}[raw]??0)*dayMs;
+  return {cue:text.replace(raw,"").replace(/那天|当天|发生了什么(?:事)?|做了什么|有什么事|有哪些事|我哪天发的|你哪天看到的|[？?，,]/g,"").trim(),
+    range:{from:from-(approx?2*dayMs:0),until:from+(approx?3:1)*dayMs,observed:/看到|看见|读到|打开|感知/.test(text)} satisfies TimeRange};
+}
+
+export async function recallScopes(views:string[]) {
+  const rows=await all<{scope:string}>(`WITH peers AS (SELECT substr(id,8) peer FROM channel_state WHERE id LIKE 'friend/qq-%'),
+    choices(scope) AS (SELECT unnest(?::text[]) UNION SELECT 'chat:'||peer FROM peers UNION SELECT canonical_scope('chat:'||peer) FROM peers)
+    SELECT DISTINCT scope FROM choices WHERE canonical_scope(scope) IN (SELECT canonical_scope(s) FROM unnest(?::text[]) s)`,views,views);
+  return rows.map(r=>r.scope);
+}
+export async function recall(views:string[], cue:string, now:number, excludeIds:string[]=[], relevantOnly=false,timeCue=cue,count?:number) {
+  if (!views.length || (relevantOnly && !cue.trim())) return [];
+  const scopes=await recallScopes(views), {range,cue:words}=recallDate(timeCue,now);
+  const search=range?words:cue.trim(), limit=Math.min(48,count??numbers.defaults.memoryCount);
+  const column=range?.observed?"observed_at":"occurred_at";
+  const history=!!range || /当时|当初|原来|那时|以前|之前|上次/.test(cue);
+  const current=/现在|目前|当前|最新/.test(cue);
+  const base=`FROM ${history?"available_memories":"recallable_memories"} m WHERE m.scope=ANY($1::text[]) AND m.id<>ALL($2::text[])
+    ${history?"AND m.kind NOT IN ('profile','habit_sample','source_quote') AND (m.kind NOT IN ('promise','followup','occasion') OR m.resolved=0)":""}
+    ${current?"AND m.details->>'validUntil' IS NULL":""}
+    AND m.kind<>'style' AND (m.expires IS NULL OR m.expires>$3)
+    AND ($4::timestamptz IS NULL OR (m.${column}>=$4 AND m.${column}<$5))`;
+  const args=[scopes,excludeIds,now,range?new Date(range.from):null,range?new Date(range.until):null];
+  const anchor=cue.match(/(?:上次|那次)(.{2,18}?)(之前|以前|之后|以后|前|后)/);
+  const anchorHits:Memory[]=[];
+  if (anchor) {
+    const term=anchor[1].match(/书桌|电脑|书架|小屋|画册/)?.[0]||anchor[1];
+    const e=await one<Memory>(`SELECT m.* ${base} AND kind IN ('event','episode','drawing','observation') AND strpos(body,$6)>0 ORDER BY made DESC LIMIT 1`,...args,term);
+    if (e) anchorHits.push(...await all<Memory>(`SELECT m.* ${base} AND made${/前/.test(anchor[2])?"<":">"}$6 ORDER BY
+      (kind='observation' AND $7::boolean) DESC,made ${/前/.test(anchor[2])?"DESC":"ASC"} LIMIT 4`,...args,e.made,/看|读|追|电影|分镜/.test(cue)));
   }
-  const cueTokens = Array.from(
-    new Set(
-      (cue.match(/[\u3400-\u9fff]{2,12}|[A-Za-z0-9]{3,30}/g) ?? []).flatMap(
-        (x) => [x, x.slice(0, 2), x.slice(-2)],
-      ),
-    ),
-  ).slice(0, 8);
-  const [recent, older, pending, semantic] = await Promise.all([
-    all<Memory>(sql + " ORDER BY made DESC,rowid DESC LIMIT ?", ...bindings,candidateCount),
-    cueTokens.length
-      ? all<Memory>(
-          sql +
-            " AND (" +
-            cueTokens.map(() => "instr(body,?)>0").join(" OR ") +
-            ") ORDER BY made DESC,rowid DESC LIMIT ?",
-          ...bindings,
-          ...cueTokens,candidateCount,
-        )
-      : [],
-    all<Memory>(
-      sql + " AND kind='promise' AND resolved=0 ORDER BY due LIMIT 24",
-      ...bindings,
-    ),
-    semanticHits(scopes, cue, excludeIds).catch(() => []),
+  const [lexical,semantic,relations,dated]=await Promise.all([
+    search?timeMemory("text",all<Memory>(`WITH terms AS (SELECT DISTINCT t FROM memory_tokens($6) t LIMIT 96),
+      q AS (SELECT to_tsquery('simple',string_agg(quote_literal(t),' | ')) AS ts FROM terms),
+      -- Reserve ranked matches for each individual clue before applying a global candidate limit.
+      hits AS (SELECT found.id,count(*) AS matches FROM terms CROSS JOIN LATERAL (
+        SELECT m.id ${base} AND m.search_document @@ plainto_tsquery('simple',terms.t)
+        ORDER BY ts_rank_cd(m.search_document,plainto_tsquery('simple',terms.t)) DESC,m.occurred_at DESC,m.id LIMIT 48) found GROUP BY found.id)
+      , phrases AS (SELECT m.id,max(length(p)) AS length FROM unnest($7::text[]) p CROSS JOIN LATERAL (
+        SELECT m.id ${base} AND m.search_document @@ plainto_tsquery('simple',(SELECT string_agg(t,' ') FROM memory_tokens(p) t))
+        AND (strpos(lower(m.body),p)>0 OR strpos(lower(coalesce(m.quote,'')),p)>0)
+        ORDER BY m.occurred_at DESC,m.id LIMIT 48) m GROUP BY m.id)
+      SELECT m.* ${base} AND (m.id IN (SELECT id FROM hits) OR m.id IN (SELECT id FROM phrases))
+      ORDER BY (strpos(lower(m.body),lower($6))>0 OR strpos(lower(coalesce(m.quote,'')),lower($6))>0) DESC,
+        (SELECT length FROM phrases WHERE phrases.id=m.id) DESC NULLS LAST,(SELECT matches FROM hits WHERE hits.id=m.id) DESC NULLS LAST,ts_rank_cd(m.search_document,(SELECT ts FROM q)) DESC,m.made DESC,m.id LIMIT 96`,...args,search,(search.toLowerCase().match(/[\p{L}\p{N}]{3,50}/gu)??[]).slice(0,8))):[],
+    semanticHits(scopes,search,excludeIds,undefined,range,now).catch(()=>[]),
+    timeMemory("association",associated(scopes,search,"",now)),
+    (range&&!search)||!relevantOnly?timeMemory("date",all<Memory>(`SELECT m.* ${base} ORDER BY m.${column} DESC,m.id LIMIT 96`,...args)):[],
   ]);
-  const n=numbers.read(await currentOverrides());
-  const limit=count ?? n.memoryCount;
-  const ranked=rankMemories(
-    [
-      ...new Map(
-        [...recent, ...older, ...pending,...semantic.map(hit=>hit.memory)].map((m) => [m.id, m]),
-      ).values(),
-    ],
-    cue,
-    now,
-    limit, new Map(semantic.map(hit=>[hit.memory.id,hit.score])), relevantOnly, n,
-  );
-  return [...new Map([...temporal,...ranked].map(m=>[m.id,m])).values()].slice(0,limit);
+  const linked=relations.length?await all<Memory>(`SELECT m.* ${base} AND id=ANY($6::text[]) ORDER BY array_position($6::text[],id)`,...args,relations.map(r=>r.id)):[];
+  const scores=new Map<string,{memory:Memory;score:number}>();
+  for (const list of [lexical,semantic.map(h=>h.memory),linked,dated]) list.forEach((m,i)=>{
+    if (current && m.details && JSON.parse(m.details)?.validUntil) return;
+    const hit=scores.get(m.id)??{memory:m,score:0};
+    hit.score+=1/(60+i+1);scores.set(m.id,hit);
+  });
+  const seen=new Set<string>();
+  return [...anchorHits,...[...scores.values()].sort((a,b)=>b.score-a.score ||
+    Number(current && b.memory.category==="corrected")-Number(current && a.memory.category==="corrected") ||
+    b.memory.made-a.memory.made || a.memory.id.localeCompare(b.memory.id)).map(x=>x.memory)]
+    .filter(m=>{const key=m.scope+"\n"+m.body;if(seen.has(key))return false;seen.add(key);return true;}).slice(0,limit);
 }
 
 export function remembered(rows: Memory[]) {

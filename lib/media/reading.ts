@@ -36,6 +36,7 @@ export type Observation = {
   items: Story[];
   comments?: { id: string; parent: string; text: string }[];
   frames?: string[];
+  parts?: {page:number;title:string}[];
   nextCursor?: ReadRequest["cursor"];
   nextPage?: number;
   filteredCount?: number;
@@ -47,6 +48,7 @@ export type Observation = {
 export type Network = {
   overrides?: Overrides;
   biliCookie?: string;
+  requireBiliAccount?: boolean;
   heyCookie?: string;
   request?: typeof fetch;
 };

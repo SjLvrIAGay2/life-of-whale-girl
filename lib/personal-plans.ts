@@ -46,12 +46,12 @@ export function readingCompletion(target:ReadingTarget, request:ReadRequest, res
 
 const pending = `kind='day_plan' AND scope IN ('self','public') AND hidden=0
   AND category IN ('planned','started') AND due IS NOT NULL
-  AND (json_extract(details,'$.presentedDue') IS NULL OR json_extract(details,'$.presentedDue')<>due)`;
+  AND ((details::jsonb#>>'{presentedDue}')::bigint IS NULL OR (details::jsonb#>>'{presentedDue}')::bigint<>due)`;
 
 export async function nextPersonalPlan() {
   return (await one<{due:number|null}>("SELECT min(due) AS due FROM memories WHERE "+pending))?.due ?? Infinity;
 }
 export function duePersonalPlans(now:number) {
   return all<{id:string;body:string;due:number;timing:string;activity:string|null}>(
-    "SELECT id,body,due,quote AS timing,json_extract(details,'$.action') AS activity FROM memories WHERE "+pending+" AND due<=? ORDER BY due,made LIMIT 8",now);
+    "SELECT id,body,due,quote AS timing,(details::jsonb#>>'{action}') AS activity FROM memories WHERE "+pending+" AND due<=? ORDER BY due,made LIMIT 8",now);
 }

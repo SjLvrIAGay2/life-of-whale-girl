@@ -17,14 +17,14 @@ export async function handleGateway(payload, after) {
   }
   if (payload.action === "ready") {
     await stmt(
-      "INSERT OR REPLACE INTO channel_state VALUES('qq-ready',?)",
+      "INSERT INTO channel_state VALUES('qq-ready',?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
       String(Date.now()),
     ).run();
     return {};
   }
   if (payload.action === "event") {
     await acceptQQ(payload.event);
-    after(2200);
+    after(0);
     return {};
   }
 }

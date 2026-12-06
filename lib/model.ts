@@ -19,6 +19,7 @@ export async function think(
   priority: "activity" | "chat" | "journal" = "activity",
   image?: string | string[],
   task: string=priority,
+  signal?: AbortSignal,
 ) {
   const key=env.WHALE_DEEPSEEK_API_KEY;
   if (!key) throw Error(modelErrors.credentials);
@@ -32,7 +33,7 @@ export async function think(
     data,
     key,
     model,image,receipt,undefined,task==="persona_replay"?"replay":priority==="chat" && task!=="chat_timing_review",n,
-    task==="sleep_review" || task==="friend_review" ? n.sleepReviewTokens : n.modelTokens,
+    ["sleep_review","friend_review","sleep_associations"].includes(task) ? n.sleepReviewTokens : n.modelTokens,signal,task==="sleep_associations",
   )).catch(async error => {
     if (counted) await discardModelCall(now);
     throw error;
@@ -49,8 +50,10 @@ export async function generate(
   conversation:boolean|"replay"=false,
   n=numbers.defaults,
   outputTokens=n.modelTokens,
+  signal?: AbortSignal,
+  exactData=false,
 ) {
-  const content = modelContext(data,conversation?n.chatContextChars:image?n.visionContextChars:n.textContextChars);
+  const content = exactData ? JSON.stringify(data) : modelContext(data,conversation?n.chatContextChars:image?n.visionContextChars:n.textContextChars);
   const messages: Message[] = [
     {
       role: "system",
@@ -90,7 +93,7 @@ export async function generate(
       max_tokens: outputTokens,
       stream: false,
     }),
-    signal: AbortSignal.timeout(n.modelTimeoutMs),
+    signal: signal ? AbortSignal.any([signal,AbortSignal.timeout(n.modelTimeoutMs)]) : AbortSignal.timeout(n.modelTimeoutMs),
     redirect:"error",
   });
   if (!res.ok) throw Error("模型服务暂不可用 (" + res.status + ")");

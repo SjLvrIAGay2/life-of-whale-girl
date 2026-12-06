@@ -1,84 +1,84 @@
-import { sqlite } from "../bindings.mjs";
 import { stmt } from "../../db/connection";
-import { house } from "../../db/resident";
-import { nextPersonalPlan } from "../../lib/personal-plans";
-import { tick } from "../../lib/life/tick";
-import { nextBell } from "../../lib/sleep";
+import { nextLifeTime, tick } from "../../lib/life/tick";
 import { deliverQQ, nextQQDelivery } from "../../lib/qq/delivery";
-import { nextFriendPromise, nextInbox } from "../../lib/conversation";
-import { pendingFriendLetters } from "../../lib/friend-memory";
 import { reportFailure } from "./health.mjs";
 
-export function createResidentClock({ mirror, backupResident, isClosed }) {
-  let deliveryPump;
+export function createResidentClock({ mirror, backupResident, isClosed, timers = globalThis }) {
+  let delivery,
+    timer,
+    timerAt = Infinity,
+    running = false,
+    requested = false;
   function deliverInBackground() {
-    if(deliveryPump) return;
-    deliveryPump=deliverQQ().catch(error=>reportFailure("qq_delivery",error)).finally(async()=>{
-      deliveryPump=undefined;
-      if(!isClosed() && (await nextQQDelivery())?.due!=null) after(1500);
-    }).catch(error=>reportFailure("qq_schedule",error));
+    if (!delivery)
+      delivery = deliverQQ()
+        .then((events) => {
+          if (events) after(0);
+        })
+        .catch((error) => reportFailure("qq_delivery", error))
+        .finally(async () => {
+          delivery = undefined;
+          const next = await nextQQDelivery();
+          if (next?.due != null) after(next.due - Date.now());
+        })
+        .catch((error) => reportFailure("qq_schedule", error));
+    return delivery;
   }
-  async function selfTurn() {
-    let outcome;
-    try { outcome = await tick("clock"); }
-    finally { deliverInBackground(); }
+  async function step() {
+    // The outbox has its own clock. A delayed QQ acknowledgement never holds the actor lease.
+    void deliverInBackground();
+    const outcome = await tick();
+    void deliverInBackground();
     await stmt(
-      "INSERT OR REPLACE INTO channel_state VALUES('clock-health',?)",
+      "INSERT INTO channel_state VALUES('clock-health',?) ON CONFLICT(id) DO UPDATE SET value=excluded.value",
       JSON.stringify({ time: Date.now(), status: outcome.status, host: "mac" }),
     ).run();
-    void backupResident().catch((error) => { reportFailure("backup", error); });
-    void mirror();
+    if (["acted", "asleep"].includes(outcome.status)) {
+      void backupResident().catch((error) => reportFailure("backup", error));
+      void mirror();
+    }
     return outcome;
   }
-  let timer,
-    timerAt = Infinity,
-    active = false,
-    requested = false;
-  function after(ms) {
+  function after(ms = 0) {
     if (isClosed()) return;
-    const due = Date.now() + Math.max(1200, ms);
+    const due = Date.now() + Math.min(2147483000, Math.max(20, ms));
     if (timerAt <= due) return;
-    clearTimeout(timer);
+    timers.clearTimeout(timer);
     timerAt = due;
-    timer = setTimeout(() => { timerAt = Infinity; void loop(); }, due - Date.now());
+    timer = timers.setTimeout(
+      () => {
+        timerAt = Infinity;
+        return loop();
+      },
+      Math.max(0, due - Date.now()),
+    );
   }
   async function loop() {
-    if (active) {
+    if (running) {
       requested = true;
       return;
     }
-    active = true;
-    let delay = 45000;
+    running = true;
+    let delay = 30000;
     try {
-      const outcome = await selfTurn(),
-        now = Date.now(),
-        { state } = await house();
-      const planDue=state.mode==="awake" ? await nextPersonalPlan() : Infinity;
-      const next = state.mode === "asleep" ? state.wakeAt : Math.min(state.nextAt,planDue);
-      const inbox = await nextInbox(undefined,state.mode==="asleep");
-      const delivery = await nextQQDelivery();
-      const sleepWork = state.mode==="asleep" && sqlite.prepare(`SELECT 1 WHERE EXISTS(SELECT 1 ${pendingFriendLetters})
-        OR EXISTS(SELECT 1 FROM memories WHERE kind='promise' AND scope LIKE 'chat:%' AND topic IS NULL AND resolved=0)`).get();
-      const promise = state.mode === "awake" && !inbox ? await nextFriendPromise() : null;
-      // tick waits for the rest of an incoming turn before attempting other activity.
-      const nextWork = Math.min(inbox?.due ?? Math.min(next || now + 45000, promise?.due ?? Infinity),
-        state.mode==="asleep"?state.wakeAt:Infinity);
-      delay = outcome.status === "busy" ? 5000 :
-        Math.max(1200, Math.min(nextWork, nextBell(state), delivery?.due ?? Infinity, sleepWork ? now+3000 : Infinity) - now);
+      const result = await step();
+      const due = await nextLifeTime();
+      delay = (result.status === "busy" ? result.next : Math.min(result.next, due)) - Date.now();
     } catch (error) {
-      const detail = reportFailure("clock", error);
-      await stmt(
-        "INSERT OR REPLACE INTO channel_state VALUES('clock-health',?)",
-        JSON.stringify({ time: Date.now(), status: "error", host: "mac", detail }),
-      ).run().catch((dbError) => { reportFailure("clock_health", dbError); });
+      reportFailure("clock", error);
     } finally {
-      active = false;
-      if (requested) {
-        requested = false;
-        delay = 1500;
-      }
-      after(delay);
+      running = false;
+      after(requested ? 0 : delay);
+      requested = false;
     }
   }
-  return { after, deliverInBackground, cancelTimer: () => clearTimeout(timer) };
+  return {
+    step,
+    after,
+    deliverInBackground,
+    cancelTimer: () => {
+      timers.clearTimeout(timer);
+      timerAt = Infinity;
+    },
+  };
 }

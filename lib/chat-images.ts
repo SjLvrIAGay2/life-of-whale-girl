@@ -28,16 +28,15 @@ export async function qqImages(input:QQAudio[]|undefined, count: number=maxImage
   }));
   return images.filter(image=>image!==undefined);
 }
-export function imageWrites(message:string,images:(ChatImage & {part?:number})[],quoted=false,afterInsert=false) {
-  return images.map((img,i)=>stmt("INSERT OR IGNORE INTO chat_images(id,message,part,quoted,mime,bytes) SELECT ?,?,?,?,?,?"+
-    (afterInsert?" WHERE changes()>0":""),
+export function imageWrites(message:string,images:(ChatImage & {part?:number})[],quoted=false) {
+  return images.map((img,i)=>stmt("INSERT INTO chat_images(id,message,part,quoted,mime,bytes) VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING",
     crypto.randomUUID(),message,img.part??i,Number(quoted),img.mime,img.bytes));
 }
 export async function turnImages(lines:ChatLine[]) {
   if (!lines.length) return [];
   const keys=lines.map((l,i)=>({id:l.id,peer:l.peer,ref:l.quoted_ref,n:i+1}));
   const rows=await all<{n:number;quoted:number;part:number;mime:string;bytes:Uint8Array}>(`WITH inputs AS (
-    SELECT value->>'id' AS id,value->>'peer' AS peer,value->>'ref' AS ref,value->>'n' AS n FROM json_each(?)
+    SELECT value->>'id' AS id,value->>'peer' AS peer,value->>'ref' AS ref,value->>'n' AS n FROM jsonb_array_elements(?::jsonb)
   ), available AS (
     SELECT k.n,a.quoted,a.part,a.mime,a.bytes FROM inputs k JOIN messages m ON m.id=k.id AND m.peer=k.peer AND m.withheld=0
     JOIN chat_images a ON a.message=m.id WHERE a.quoted=0 OR NOT EXISTS(SELECT 1 FROM messages q WHERE q.peer=k.peer AND (q.qq_index=k.ref OR q.id='qq:'||k.ref) AND q.withheld=1)

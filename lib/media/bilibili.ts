@@ -137,6 +137,9 @@ export async function readBili(q: ReadRequest, net: Network): Promise<Observatio
   const page = String(q.page ?? 1);
   if (q.action === "search" || q.action === "browse") {
     const search = q.action === "search";
+    if(!search && net.requireBiliAccount){
+      if(!net.biliCookie?.trim() || !(await bili("/x/web-interface/nav",{},net)).isLogin)throw Error("needs_login");
+    }
     const data = search
       ? await bili(
           "/x/web-interface/wbi/search/type",
@@ -154,7 +157,7 @@ export async function readBili(q: ReadRequest, net: Network): Promise<Observatio
           net,
         );
     const items:Story[]=(data.result ?? data.item ?? []).filter((x:any)=>videoId.test(x.bvid)).slice(0,n.biliListCount).map(biliItem);
-    return {level:"title",status:items.length?"ok":"no_results",items};
+    return {level:"title",status:items.length?"ok":"no_results",items,nextPage:items.length && Number(page)<numbers.defaults.mediaPageMax?Number(page)+1:undefined};
   }
   if (q.action === "open" && q.id && episodeId.test(q.id)) {
     const { season, episode } = await biliEpisode(q.id, net);
@@ -162,7 +165,7 @@ export async function readBili(q: ReadRequest, net: Network): Promise<Observatio
       id: q.id, url: episodeURL(q.id), title: plain(episode.share_copy || episode.long_title || season.title, 160), body: plain(season.evaluate),
     }] };
   }
-  const { bvid, cid, aid, item } = await biliVideoPart(q, net);
+  const { bvid, cid, aid, item, parts } = await biliVideoPart(q, net);
   if (q.action === "comments") {
     const param: Record<string, string> = {
       oid: String(aid),
@@ -206,7 +209,7 @@ export async function readBili(q: ReadRequest, net: Network): Promise<Observatio
         .map(String),
       start = Math.max(0,Math.min(numbers.defaults.mediaOffsetMax,Math.floor(q.offset??0)));
     if (!frames[start]) return {level:"metadata",status:frames.length?"end_of_frames":"no_frames",items:[item]};
-    return {level:"storyboard_available",status:"ok",items:[item],frames:frames.slice(start,start+2),atEnd:start+1===frames.length};
+    return {level:"storyboard_available",status:"ok",items:[item],frames:frames.slice(start,start+2),atEnd:start+2>=frames.length,nextOffset:start+Math.min(2,frames.length-start)};
   }
-  return { level: "metadata", status: "ok", items: [item] };
+  return { level: "metadata", status: "ok", items: [item],parts };
 }
