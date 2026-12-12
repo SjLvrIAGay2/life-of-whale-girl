@@ -8,21 +8,27 @@ import { accrue, local, log, type Acting, type ActionLog, type LogRow, type Note
 
 export async function lastProgress(at: number): Promise<Note | undefined> {
   const row = await one<{ at: number; summary: string; refs: string }>(`
-    SELECT l.at, CASE l.data->>'name'
-      WHEN 'site_publish' THEN '网站改动已经发布。'
-      WHEN 'post' THEN '已写下当天的公开动态。'
+    SELECT l.at, CASE
+      WHEN l.data->>'name'='site_publish' THEN '网站改动已经发布。'
+      WHEN l.data->>'name'='post' THEN '已写下当天的公开动态。'
+      WHEN picture.id IS NOT NULL THEN '在书桌看到了完成的画稿《'||left(d.title,72)||'》。'
       ELSE left(split_part(l.data->>'text',chr(10),1),160) END summary,
-      coalesce(l.data->'refs','{}') || jsonb_build_object(s.id,s.version) AS refs
+      coalesce(l.data->'refs','{}') || jsonb_build_object(s.id,s.version) ||
+      CASE WHEN picture.id IS NULL THEN '{}'::jsonb ELSE jsonb_build_object(picture.id,picture.version) END AS refs
     FROM life_log l JOIN life_sessions e ON e.id=l.session
     JOIN sources s ON s.id='log:life/'||l.session||'/'||l.seq AND s.status='active'
+    LEFT JOIN life_events ev ON ev.id=l.data#>>'{memory,source}' AND ev.kind='drawing' AND ev.detail='done'
+    LEFT JOIN art_jobs job ON job.id=ev.ref AND job.state='done' AND job.scope=ev.scope
+    LEFT JOIN visible_drawings d ON d.id=job.art AND d.scope IN ('self','public')
+    LEFT JOIN sources picture ON picture.id='drawing:'||d.id AND picture.status='active' AND picture.scope=d.scope
     WHERE e.ended BETWEEN ? AND ? AND l.scope IN ('self','public')
       AND s.scope IN ('self','public') AND l.data->'redacted' IS NULL AND refs_current(coalesce(l.data->'refs','{}'))
       AND coalesce(l.data->>'status','done')='done' AND (
-        (l.kind='turn' AND l.data->>'name' IN ('site_publish','post','edit_work','resolve_promise')
+        (l.kind='turn' AND l.data->>'name' IN ('site_publish','post','edit_work')
           AND coalesce((l.data->>'query')::boolean,false)=false)
         OR (l.kind='sense' AND (
           (l.data#>>'{memory,kind}'='observation' AND l.data->>'text' LIKE '阅读回执 · %读完《%')
-          OR l.data->>'text' LIKE '书桌 · 画稿任务 % 已完成。')))
+          OR (picture.id IS NOT NULL AND l.data->>'text' LIKE '书桌 · 画稿任务 % 已完成。'))))
     ORDER BY l.at DESC,l.seq DESC LIMIT 1`, at - 7 * 86400000, at);
   if (row) return { text: local(row.at) + " 留下的进度 · " + row.summary, refs: JSON.parse(row.refs) };
 }
