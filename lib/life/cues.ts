@@ -1,7 +1,8 @@
 import { all } from "../../db/connection";
 import type { SourceRefs } from "./context";
 
-export const cueKey = (text: string) => text.normalize("NFKC").trim().toLowerCase().replace(/下雨(?:天)?|雨天/g,"雨天");
+// Normalize common precipitation phrases to the same key as the corresponding day.
+export const cueKey = (text: string) => text.normalize("NFKC").trim().toLowerCase().replace(/下([雨雪])天?/gu,"$1天");
 export type AssociationHit = {id:string;body:string;content_version:number;association_id:number;evidence:string};
 export async function associated(scopes:string[], current:string, previous="", now=Date.now()) {
   if (!current.trim()) return [];

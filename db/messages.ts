@@ -2,6 +2,7 @@ export type ChatLine = {
   id: string;
   peer: string;
   made: number;
+  platform_at?: Date | null;
   side: "in" | "out";
   body: string;
   art: string | null;

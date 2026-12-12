@@ -62,7 +62,6 @@
 !/lib/action-archive.ts
 !/lib/action-result.ts
 !/lib/activities.ts
-!/lib/activity-instructions.ts
 !/lib/atelier.ts
 !/lib/cabin-behavior.ts
 !/lib/cabin-migration.ts
@@ -71,9 +70,7 @@
 !/lib/cabin-store.ts
 !/lib/cabin.ts
 !/lib/chat-context.ts
-!/lib/chat-grounding.ts
 !/lib/chat-images.ts
-!/lib/chat-instructions.ts
 !/lib/chat-timing.ts
 !/lib/community-art.ts
 !/lib/component-maker.ts
@@ -195,7 +192,6 @@
 !/config/operator/services.ts
 !/config/operator/texts.ts
 !/config/prompts/
-!/config/prompts/activity.ts
 !/config/prompts/chat.ts
 !/config/prompts/drawing.ts
 !/config/prompts/embedding.txt
@@ -207,7 +203,6 @@
 !/config/resident/texts.ts
 !/config/texts/
 !/config/texts/errors.ts
-!/config/texts/grounding.ts
 !/config/texts/operator.ts
 !/config/texts/reading.ts
 !/config/texts/receipts.ts

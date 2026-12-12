@@ -10,7 +10,8 @@ export function readingOverrides(saved?: Overrides) {
   for (const key of keys) {
     if (current[key]!==numbers.defaults[key]) overrides["numbers."+key]=current[key];
   }
-  const search=texts.read(saved).searchTopic;
-  if (search!==texts.defaults.searchTopic) overrides["texts.searchTopic"]=search;
+  const copy=texts.read(saved);
+  for (const key of ["searchTopic","biliFilteredNameChars"] as const)
+    if (copy[key]!==texts.defaults[key]) overrides["texts."+key]=copy[key];
   return Object.keys(overrides).length ? overrides : undefined;
 }

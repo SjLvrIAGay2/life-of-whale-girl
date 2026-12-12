@@ -7,7 +7,6 @@ import { shanghaiDate } from "../promise-timing";
 import type { Turn } from "./turn";
 
 export const minute = 60000;
-export const eventReviewInterval = 60 * minute;
 export type Signal = { kind: "mail" | "drawing" | "delivery" | "alarm" | "promise"; ref: string };
 export type Pause = {
   kind: "wait" | "rest" | "settle" | "reading" | "idle";
@@ -51,7 +50,23 @@ export type Evidence = {
   learn?: boolean;
 };
 export type Candidate = {kind:string;id:string;label:string;scope?:string;refs?:SourceRefs;page?:number;event?:string;work?:string;state?:string;type?:string;device?:string;app?:string};
-export type Note = { candidates?:Candidate[]; text: string; memory?: Evidence; openingPromise?:string; atHome?: boolean; refs?: SourceRefs; fragments?: Fragment[]; callRefs?: SourceRefs; turn?: number; attempt?: number; perception?: boolean; perceivedText?:string; hintTarget?:string };
+export type Note = {
+  text: string;
+  candidates?: Candidate[];
+  memory?: Evidence;
+  reading?: { book: string; part: number };
+  openingProgress?: number;
+  openingPromise?: string;
+  atHome?: boolean;
+  refs?: SourceRefs;
+  fragments?: Fragment[];
+  callRefs?: SourceRefs;
+  turn?: number;
+  attempt?: number;
+  perception?: boolean;
+  perceivedText?: string;
+  hintTarget?: string;
+};
 export type Choice = { call?:string; name: string; args: Record<string, unknown> };
 export type Receipt = Note & {
   scope?: string;
@@ -129,7 +144,7 @@ export function accrue(state: State, at: number) {
 export function drowsiness(state: State, at: number) {
   const hour = hourOf(at);
   return (
-    (state.body?.pressure ?? numbers.defaults.initialSleepPressure) + (hour < 7 || hour >= 23 ? 0.08 : 0)
+    (state.body?.pressure ?? numbers.read(state.config).initialSleepPressure) + (hour < 7 || hour >= 23 ? 0.08 : 0)
   );
 }
 export function feeling(state: State, ratio: number) {

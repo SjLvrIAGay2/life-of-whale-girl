@@ -23,19 +23,19 @@ import {
 import { readSubtitles } from "./bilibili-subtitles.ts";
 import { sharedLink } from "./shared-link.ts";
 
-export function usableName(raw: unknown, replies?: unknown, threshold=numbers.defaults.biliRepliesThreshold) {
+function normalizeName(name: string) {
+  return name.normalize("NFKC").replace(/[\p{Cf}\s]/gu,"").replace(/鯨/g,"鲸").replace(/魚/g,"鱼");
+}
+export function usableName(raw: unknown, replies?: unknown, threshold=numbers.defaults.biliRepliesThreshold,
+                           filteredChars=texts.defaults.biliFilteredNameChars) {
   if (typeof raw !== "string") return false;
-  const n = raw
-    .normalize("NFKC")
-    .replace(/[\p{Cf}\s]/gu, "")
-    .replace(/鯨/g, "鲸")
-    .replace(/魚/g, "鱼");
+  const n = normalizeName(raw);
   if (!n) return false;
-  if (!/[鲸鱼]/.test(n)) return true;
+  if (!Array.from(normalizeName(filteredChars)).some(c => n.includes(c))) return true;
   const count = typeof replies === "string" && /^\d+$/.test(replies) ? Number(replies) : replies;
   return typeof count === "number" && Number.isSafeInteger(count) && count > threshold;
 }
-function replyPage(data: any, n=numbers.defaults) {
+function replyPage(data: any, n=numbers.defaults, filteredChars=texts.defaults.biliFilteredNameChars) {
   const filtered = new Set<string>();
   const seen = new Set<string>();
   const out: NonNullable<Observation["comments"]> = [];
@@ -44,7 +44,7 @@ function replyPage(data: any, n=numbers.defaults) {
     const id = String(row.rpid_str ?? row.rpid ?? "");
     if (!id) return;
     // rcount is the count shown in Bilibili's “共…条回复”. Older rows may provide only count.
-    if (!usableName(row.member?.uname, row.rcount ?? row.count,n.biliRepliesThreshold)) filtered.add(id);
+    if (!usableName(row.member?.uname, row.rcount ?? row.count,n.biliRepliesThreshold,filteredChars)) filtered.add(id);
     else if (!seen.has(id)) {
       const body = plain(row.content?.message, 350).replace(
         /^回复\s*@[^:：]{1,64}[:：]\s*/,
@@ -183,7 +183,7 @@ export async function readBili(q: ReadRequest, net: Network): Promise<Observatio
       param,
       net,
     );
-    const {comments,filteredCount} = replyPage(data,n);
+    const {comments,filteredCount} = replyPage(data,n,texts.read(net.overrides).biliFilteredNameChars);
     const total = data.page?.count, size = data.page?.size || 16;
     const atEnd = Number.isInteger(total) ? Number(page)*size >= total : !data.replies?.length;
     return {

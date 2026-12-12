@@ -1,3 +1,4 @@
+import { sitePageLimit } from "../../config/site.ts";
 import { createHash } from "node:crypto";
 import { blockCatalog, type Block } from "../../content/site";
 import { draftSite, reference } from "../studio/editions";
@@ -58,7 +59,7 @@ export async function siteOptions(add: Add, p: Page) {
   }
   offer("site_preview", {}, [], "预览手机和桌面布局");
   offer("site_set_navigation", {}, ["nav"], "可排列的页面 " + site.pages.map((p) => p.slug).join("、"));
-  if (site.pages.length < 18) offer("site_add_page", {}, ["page", "title"], "新增页面");
+  if (site.pages.length < sitePageLimit) offer("site_add_page", {}, ["page", "title"], "新增页面");
   const page = site.pages.find((page) => page.slug === p.id);
   if (!page) return;
   offer("site_rename_page", { page: page.slug }, ["title"], "改标题 " + page.title);

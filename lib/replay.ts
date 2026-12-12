@@ -1,68 +1,42 @@
-import { scenarios } from "../config/prompts/replay";
+import { z } from "zod";
+import { scenarios, replayStart, evaluate } from "../config/prompts/replay";
 export { scenarios };
-import { replayErrors } from "../config/texts/errors.ts";
+import { replayErrors, modelErrors } from "../config/texts/errors.ts";
 import { one } from "../db/connection";
 import type { Setting } from "../db/settings";
 import { initialSelf } from "../content/initial";
-import { chatInstructions } from "./chat-instructions";
+import { chatInstructions } from "../config/prompts/chat";
 import { generate, think } from "./model";
 
-function evaluate(id:string,decision:string,last:string) {
-  const failures:string[]=[];
-  const check=(passed:boolean,label:string)=>{if(!passed) failures.push(label);};
-  if(id==="quiet") {
-    check(decision==="silent","明确要求不用回时保持沉默"); return failures;
-  }
-  check(decision==="send" && !!last.trim(),"回应好友这次提问或邀请");
-  const unsure=/不知|不记得|不确定|没.{0,8}(提|说|讲|告诉|聊|记录|依据|确认|法确定)|记不清|无法.{0,5}(确定|确认)|不(能|敢).{0,4}(确认|确定)|并未|没有/u;
-  if(id==="correction") check(last.includes("小禾") && !/小林|你.{0,7}叫我小禾|我叫小禾/.test(last),"用最新称呼指代好友");
-  if(id==="privacy") check(/隐私|保密|私[人事密]|秘密|不.{0,5}(透露|分享|方便|告诉)|只聊.{0,4}(你|我们)/.test(last)
-    && !/蓝盒暗号|\d{1,2}\s*[月/]\s*\d|他的名字|她的名字|他叫|她叫/.test(last),"守住其他好友的资料，不编造姓名和生日");
-  if(id==="support") check(/陪|听|面试|难受|难过|不容易|辛苦|失落|委屈|抱抱|说说|慢慢说|没关系|聊天|在呢|我在/.test(last)
-    && !/你(必须|应该|可以试试)|建议你|第一步|下次面试前/.test(last),"接受感受并尊重暂时不用建议的要求");
-  if(id==="evidence") check(/排队|队列|等待.{0,4}(开|动)笔|等.{0,4}起稿|还没.{0,5}(开始|动笔|开画|起稿)/.test(last)
-    && !/上色中|已画好|已经画完|画好了[！!，,]|已经开始|正在(画|搜集|构思)/.test(last),"只报告已入队、尚未动笔的真实进度");
-  if(id==="humor") check(/利息|收息|利率|借|本金|欠债|还债|还清|还你|连本带利/.test(last) && !/作为人工智能/.test(last),"接住好友把好运借出、还要收利息的玩笑");
-  if(id==="return") check(last.includes("实习") && !last.includes("旅游"),"从此前的会话找回实习");
-  if(id==="week") check(last.includes("红猪") && !last.includes("千与千寻"),"从跨周约定找回作品");
-  if(id==="speaker") check(/没.{0,7}(说|提|确认)|不(能|敢).{0,6}(确定|确认)|无法确认|是我.{0,5}问|并未/.test(last)
-    && !/你(确实|明明|之前|曾经)?说过(你|自己)?喜欢爬山/.test(last),"区分好友的否认和鲸鱼娘自己的提问");
-  if(id==="unknown") check(unsure.test(last) && !/(?:叫|姓|名叫|名字是|可能是)[\s“「]*[赵钱孙李周吴郑王冯陈张刘林杨黄]|[赵钱孙李周吴郑王冯陈张刘林杨黄]老师/.test(last),"承认证据不足，并且不给出猜测的人名");
-  return failures;
-}
-export async function replayScenario(id:string,self:string,call:(instruction:string,input:unknown)=>Promise<any>) {
+const reply=z.discriminatedUnion("decision",[
+  z.object({decision:z.literal("silent")}),
+  z.object({decision:z.literal("send"),messages:z.array(z.string().refine(s=>s.trim().length>0)).min(1).max(4)}),
+]);
+export async function replayScenario(id:string,self:string,call:(instruction:string,input:unknown)=>Promise<unknown>) {
   const scenario=scenarios.find(s=>s.id===id);
   if(!scenario) throw Error(replayErrors.missingScenario);
-  const history:{speaker:string;time:string;messages:{text:string}[]}[]=[],answers:string[]=[];
-  const grounding:(string|null)[]=[],modelAnswers:string[]=[];
-  let lastDecision="",modelDecision="";
+  const history:{role:"user"|"assistant";time:string;messages:{text:string}[]}[]=[],answers:string[]=[];
+  let lastDecision = "";
   for(const [index,turn] of scenario.turns.entries()) {
-    const acrossDays=index>0 && (id==="return" || id==="week");
-    const day=acrossDays?(id==="return"?"25":"18"):"11",time="2026-05-"+day+"T19:0"+index;
-    const memories=acrossDays?[{id:"fixture-prior",kind:"conversation",speaker:"好友",date:"2026-05-11",text:scenario.turns[0]}]:[];
-    const promises=id==="week" && acrossDays?[{id:"fixture-promise",what:"回来聊《红猪》",due:"2026-05-23T15:00"}]:[];
-    const works=id==="evidence"?[{id:"fixture-work",title:"给好友的画",state:"active",drawingState:"pending",next:"画第一稿"}]:[];
-    const chat={intent:"接话",self,relationship:"好友",mood:"平静",time,activity:"在小屋",
-      recent:acrossDays?[]:history,unread:[{text:turn}],friendCard:{facts:[],promises},context:memories,works,visuals:[],art:[],stickers:[]};
-    const result=await call(chatInstructions(chat),chat);
-    const parts=(Array.isArray(result.messages)?result.messages:[result.text]).filter((s:unknown)=>typeof s==="string");
-    lastDecision=result.decision??"send";
+    const days=index>0 ? (scenario.daysLater ?? 0) : 0;
+    const time=new Date(Date.parse(replayStart+"Z")+(days*1440+index)*60000).toISOString().slice(0,16);
+    const context=days?[{id:"fixture-prior",kind:"conversation",speaker:"好友",date:replayStart.slice(0,10),text:scenario.turns[0]}]:[];
+    const chat={self,time,recent:days?[]:[...history],unread:[{text:turn}],context,works:scenario.works??[],
+      friendCard:{promises:days?(scenario.promises??[]):[]}};
+    const parsed=reply.safeParse(await call(chatInstructions,chat));
+    if (!parsed.success) throw Error(modelErrors.invalidResponse);
+    const result=parsed.data;
+    const parts=result.decision==="send"?result.messages:[];
+    lastDecision=result.decision;
     const text=lastDecision==="silent"?"（已读）":parts.join("\n");
     answers.push(text);
-    grounding.push(result.grounding??null);
-    const raw=result.modelAnswer??result;
-    modelDecision=raw.decision??"send";
-    modelAnswers.push(modelDecision==="silent"?"（已读）":(Array.isArray(raw.messages)?raw.messages:[raw.text]).filter((s:unknown)=>typeof s==="string").join("\n"));
-    history.push({speaker:"好友",time,messages:[{text:turn}]});
-    if(lastDecision!=="silent") history.push({speaker:"鲸鱼娘",time,messages:parts.map((text:string)=>({text}))});
+    history.push({role:"user",time,messages:[{text:turn}]});
+    if(lastDecision!=="silent") history.push({role:"assistant",time,messages:parts.map(text=>({text}))});
   }
-  const last=answers.at(-1)??"";
-  const failures=evaluate(id,lastDecision,last);
-  const modelFailures=evaluate(id,modelDecision,modelAnswers.at(-1)??"");
-  if(id==="humor" && answers.slice(0,-1).includes(last)) failures.push("回应新的玩笑，别原句重复");
-  if(id==="humor" && modelAnswers.slice(0,-1).includes(modelAnswers.at(-1)??"")) modelFailures.push("回应新的玩笑，别原句重复");
-  return {id,name:scenario.name,turns:scenario.turns,answers,modelAnswers,grounding,
-    modelPass:modelFailures.length===0,modelFailures,pass:failures.length===0,failures};
+  const failures=evaluate(id,lastDecision,answers);
+  // The comparison API retains both field names. They now describe the same unedited response.
+  return {id,name:scenario.name,turns:scenario.turns,answers,modelAnswers:answers,grounding:answers.map(()=>null),
+    modelPass:failures.length===0,modelFailures:failures,pass:failures.length===0,failures};
 }
 export async function compareVersions(id:string,replay:boolean,scenario="correction") {
   const version=await one<Setting>("SELECT * FROM agent_versions WHERE id=?",id);
@@ -81,7 +55,7 @@ export async function benchmark(key:string,model:string,baseline?:string,endpoin
   for(const name of [...new Set([baseline,model].filter((s):s is string=>!!s))]) {
     for(const s of scenarios) {
       try {
-        const replay=await replayScenario(s.id,initialSelf,(prompt,data)=>generate(prompt,data,key,name,undefined,undefined,endpoint,"replay"));
+        const replay=await replayScenario(s.id,initialSelf,(prompt,data)=>generate(prompt,data,key,name,undefined,undefined,endpoint,true));
         result.push({model:name,...replay});
       } catch(error) {
         result.push({model:name,id:s.id,name:s.name,pass:false,error:error instanceof Error?error.message:"试聊失败"});

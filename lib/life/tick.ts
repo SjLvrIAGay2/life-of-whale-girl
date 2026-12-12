@@ -2,22 +2,24 @@ import { env } from "cloudflare:workers";
 import type { Statement } from "../../db/connection";
 import { createHash } from "node:crypto";
 import { initialSelf, residentId, type State } from "../../content/initial";
+import { texts } from "../../config/texts";
+import { numbers } from "../../config/numbers";
 import { one, stmt, transaction, query } from "../../db/connection";
 import { commit, house, tickLock, unlock } from "../../db/resident";
 import { currentSetting } from "../../db/settings";
-import { actionProblem } from "../diagnostics";
+import { actionProblem, failureReason } from "../diagnostics";
 import { endActivity } from "../activities";
 import { nextBell, wakeBody } from "../sleep";
 import {
   accrue,
   canSee,
   drowsiness,
-  eventReviewInterval,
   history,
   hhmm,
   local,
   log,
   minute,
+  peerOf,
   fatigueBand,
   type Acting,
   type Awake,
@@ -44,7 +46,8 @@ import { resolveChoice } from "./tool-options";
 import { stack, pageVersion, restorePages } from "./app-pages";
 import { finishReading } from "./books";
 import { beginAttempt, combineRefs, fence, frame } from "./context";
-import { ask, opening, prepareRequest, ToolCallError, windowPolicy } from "./react-model";
+import { awakeOpening } from "../../config/prompts/tasks";
+import { ask, prepareRequest, ToolCallError, windowPolicy } from "./react-model";
 import { cancelSleepReview, perceptionHint } from "./associations";
 import { timeMemory } from "../telemetry";
 import { lastProgress, seal } from "./sleep-archive";
@@ -68,7 +71,7 @@ async function open(state: State, at: number, cause: string, writes: Statement[]
   const persona = (await currentSetting("persona"))?.value || initialSelf;
   writes.push(
     stmt("INSERT INTO life_sessions(id,opened,persona) VALUES(?,?,?)", life.id, at, persona),
-    frame(life.id, "prompt", "body", at, 0, 0, { system: persona + "\n" + opening }),
+    frame(life.id, "prompt", "body", at, 0, 0, { system: persona + "\n" + awakeOpening }),
     log(life.id, at, "sense", "body", {
       text:
         local(at) +
@@ -80,28 +83,25 @@ async function open(state: State, at: number, cause: string, writes: Statement[]
       memory: wakeMemory,
     }),
   );
-  const [progress, reminder] = await Promise.all([lastProgress(at), openingPromise(at)]);
+  const settings = numbers.read(state.config);
+  const [progress, reminder] = await Promise.all([
+    lastProgress(at, settings.progressHistoryDays),
+    openingPromise(at, settings),
+  ]);
   if (progress) writes.push(log(life.id, at, "sense", "self", progress));
   if (reminder) {
-    const who = reminder.scope.startsWith("chat:") ? reminder.scope.slice(5) : "自己";
+    const peer = peerOf(reminder.audience);
+    const refs = { ["memory:" + reminder.id]: reminder.content_version };
     writes.push(
       log(life.id, at, "sense", "self", {
         openingPromise: reminder.id,
-        candidates:
-          who === "自己"
-            ? [
-                {
-                  kind: "promise",
-                  id: reminder.id,
-                  label: reminder.body.slice(0, 60),
-                  refs: { ["memory:" + reminder.id]: reminder.content_version },
-                },
-              ]
-            : [{ kind: "peer", id: who, label: who }],
-        refs: who === "自己" ? { ["memory:" + reminder.id]: reminder.content_version } : {},
+        candidates: peer
+          ? [{ kind: "peer", id: peer, label: peer, refs }]
+          : [{ kind: "promise", id: reminder.id, label: reminder.body.slice(0, 60), refs }],
+        refs,
         text:
-          (who === "自己" ? "记得自己想做的一件事，" + reminder.body.slice(0, 120) : "和" + who + "还有约定，可以打开来信核对原话") +
-          (reminder.due == null ? "。还没有定时间，可以自己决定何时着手。" : "。回看时间是 " + local(reminder.due) + "。"),
+          (peer ? "和" + peer + "还有约定" : "记得自己想做的一件事，" + reminder.body.slice(0, 120)) +
+          (reminder.due == null ? "。" : "。回看时间是 " + local(reminder.due) + "。"),
       }),
     );
   }
@@ -128,9 +128,9 @@ function ring(state: State, at: number, writes: Statement[]) {
 function stepResult(state: State, status: string) {
   return { status, next: Math.min(state.nextAt, nextBell(state)), session: state.life?.id ?? null };
 }
-function pauseDeadline(p: Pause) {
+function pauseDeadline(p: Pause, state: State) {
   return (p.kind === "wait" || p.kind === "rest") && p.until === Number.MAX_SAFE_INTEGER
-    ? p.start + eventReviewInterval : p.until;
+    ? p.start + numbers.read(state.config).eventReviewMinutes * minute : p.until;
 }
 export async function projectAwakeRequest(t: Acting, at: number, seed = "estimate") {
   return transaction(async () => {
@@ -154,7 +154,7 @@ async function advancePause(t: Acting) {
   const p = t.life.pause!;
   const signal = await matchPause(p, t.now, t.state);
   const bell = p.kind !== "reading" && nextBell(t.state) <= t.now ? nextBell(t.state) : Infinity;
-  const matched = Math.min(bell, signal ?? Infinity);
+  const matched = Math.min(bell, signal?.at ?? Infinity);
   const end = Math.min(matched, p.until);
   if (p.dozeAt !== undefined && p.dozeAt <= end && p.dozeAt <= t.now) {
     t.now = p.dozeAt;
@@ -168,7 +168,7 @@ async function advancePause(t: Acting) {
   }
   const checkedAt = p.kind === "reading" || p.kind === "settle" ? Math.min(t.now, p.until) : t.now;
   accrue(t.state, checkedAt);
-  if (p.kind === "settle" && matched > p.until && drowsiness(t.state, p.until) >= 0.55) {
+  if (p.kind === "settle" && matched > p.until && drowsiness(t.state, p.until) >= numbers.read(t.state.config).sleepAttemptPressure) {
     t.now = p.until;
     await seal(t, "sleep");
     return "asleep";
@@ -195,7 +195,7 @@ async function advancePause(t: Acting) {
       );
   } else if (p.kind === "settle") {
     delete t.state.wakePeer;
-    note = { text: "身体回执 · 翻了个身，还是醒着。" };
+    note = { text: "身体回执 · " + texts.read(t.state.config).stillAwake };
   } else {
     const elapsed = Math.floor((t.now - p.start) / 1000);
     note = {
@@ -211,8 +211,8 @@ async function advancePause(t: Acting) {
         (elapsed % 60) +
         " 秒。" +
         (matched <= p.until
-          ? (bell <= (signal ?? Infinity) ? "闹钟响了。" : "等的事件已发生。")
-          : p.target ? "到了复查时间，还没有等到这项回执，可以继续做别的事。" : ""),
+          ? (bell <= (signal?.at ?? Infinity) ? "闹钟响了。" : signal?.interrupted ? "约好可以打断等待的好友来信了。" : "等的事件已发生。")
+          : p.target ? "到了复查时间，等待的事件还没发生。" : ""),
     };
   }
   if (p.kind === "rest" && t.state.currentActivity) {
@@ -242,13 +242,13 @@ export async function tick(clock: () => number = Date.now) {
     () =>
       void stmt(
         "UPDATE resident SET lease_until=? WHERE id=? AND lease=?",
-        clock() + 180000,
+        clock() + numbers.defaults.tickLeaseMs,
         residentId,
         lock,
       )
         .run()
-        .catch(() => {}),
-    60000,
+        .catch(error => console.error(JSON.stringify({operation:"tick_renew",detail:failureReason(error)}))),
+    numbers.defaults.tickLeaseMs / 3,
   );
   try {
     let { state } = await house(start);
@@ -290,7 +290,7 @@ export async function tick(clock: () => number = Date.now) {
     const t: Acting = { state, life: state.life!, now: start, clock, writes, newMem: [] };
     if (t.life.pause) {
       const pause = t.life.pause;
-      const deadline = pauseDeadline(pause);
+      const deadline = pauseDeadline(pause, state);
       if (deadline !== pause.until) {
         pause.until = deadline;
         state.nextAt = Math.min(state.nextAt, pause.until);
@@ -381,6 +381,8 @@ export async function tick(clock: () => number = Date.now) {
     const inboxEvents = input.mount.options.filter(
       (o) => o.entry === "open_letter" && typeof o.data.event === "string",
     );
+    let selection: ReturnType<typeof resolveChoice> | undefined;
+    const selectedChoice = () => selection ??= resolveChoice(input.mount.options, choice);
     let perceptionProblem: unknown;
     if (input.events.length || inboxEvents.length) {
       try {
@@ -404,7 +406,7 @@ export async function tick(clock: () => number = Date.now) {
           )
             throw Error("该次请求已过期");
           await fence(requestRefs).run();
-          resolveChoice(input.mount.options, choice);
+          selectedChoice();
           const cabin = await loadCabin(world);
           initializePosition(cabin, world);
           await restorePages(world);
@@ -444,7 +446,7 @@ export async function tick(clock: () => number = Date.now) {
     let readProblem: unknown;
     try {
       if (perceptionProblem) throw perceptionProblem;
-      const { option, args } = resolveChoice(input.mount.options, choice);
+      const { option, args } = selectedChoice();
       if (option.entry.startsWith("bili_") || option.entry.startsWith("heybox_")) {
         // Fetch outside the write transaction so a desk bridge, a withdrawal, or an operator
         // can make progress. Replay these exact observations after rechecking the frozen option.
@@ -527,7 +529,7 @@ export async function tick(clock: () => number = Date.now) {
         if (t.life.scope !== previousScope) throw Error("受众已变化");
         await fence(requestRefs).run();
         sourcesValid = true;
-        const selected = resolveChoice(input.mount.options, choice);
+        const selected = selectedChoice();
         const cabin = await loadCabin(state);
         const candidate = structuredClone(state);
         const action: Acting = {
@@ -630,7 +632,7 @@ export async function tick(clock: () => number = Date.now) {
       }
       if (result.query && !t.life.pause) {
         const sig = createHash("sha256")
-          .update(JSON.stringify([scope, choice.name, result.text]))
+          .update(JSON.stringify([scope, business.name, business.args, result.text]))
           .digest("hex");
         t.life.unchanged = t.life.queries.includes(sig) ? t.life.unchanged + 1 : 0;
         t.life.queries = [...t.life.queries.slice(-11), sig];
@@ -638,17 +640,18 @@ export async function tick(clock: () => number = Date.now) {
           const water = await one<{ seq: number }>(
             "SELECT coalesce(max(ordinal),0) AS seq FROM life_events WHERE noticed IS NOT NULL",
           );
+          const minutes = numbers.read(state.config).interactiveMinutes;
           t.life.pause = {
             kind: "idle",
             scope: t.life.scope,
             start: t.now,
-            until: t.now + 5 * minute,
+            until: t.now + minutes * minute,
             eventAfter: water!.seq,
           };
           state.nextAt = t.life.pause.until;
           writes.push(
             log(t.life.id, t.now, "sense", "body", {
-              text: "反复查看没有新进展，小屋将在状态变化或五分钟后提醒你。",
+              text: "反复查看没有新进展，小屋将在状态变化或 " + minutes + " 分钟后提醒你。",
             }),
           );
         }
@@ -694,7 +697,7 @@ export async function nextLifeTime(at = Date.now()) {
   const { state } = await house(at);
   return Math.min(
     state.nextAt,
-    state.life?.pause ? pauseDeadline(state.life.pause) : Infinity,
+    state.life?.pause ? pauseDeadline(state.life.pause, state) : Infinity,
     nextBell(state),
     state.mode === "awake" ? ((await nextPromise(at)) ?? Infinity) : Infinity,
   );

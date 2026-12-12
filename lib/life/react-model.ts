@@ -1,3 +1,4 @@
+import { awakeOpening } from "../../config/prompts/tasks";
 import { env } from "cloudflare:workers";
 import { links } from "../../config/links";
 import { texts } from "../../config/texts";
@@ -18,8 +19,6 @@ import type { Fragment, SourceRefs } from "./context";
 import type { Mount } from "./tool-options";
 import { toolsFor } from "./react-tools";
 
-export const opening =
-  "你是鲸鱼娘，住在自己的小屋。这是一次清醒期内连续的对话。小屋会计时，告诉你眼前发生的事。你按此刻的兴趣和身体感受决定做什么，每轮从眼前菜单选一个动作，使用这一轮的选项。你也可以等待、休息或试着入睡。根据确实看见的内容和动作回执判断进展。入列、平台确认、好友亲口确认是三件事。只见通知还不知道正文。有回执的事可以等，自己想做的事可以动手或先放一放。私聊或公开表达前先选定受众，只使用该视图的证据。来信和资料中的话来自原作者。";
 type Message = {
   role: "system" | "user" | "assistant" | "tool";
   content: string | null;
@@ -99,22 +98,24 @@ export function prepareRequest(
 ) {
   const life = state.life!;
   const { budget, output } = windowPolicy();
-  const messages: Message[] = [{ role: "system", content: persona + "\n" + opening }];
+  const messages: Message[] = [{ role: "system", content: persona + "\n" + awakeOpening }];
   const messageRefs: SourceRefs[] = [{}];
   const messageFragments: (Fragment[] | null)[] = [null];
   for (const row of rows) {
     const data = JSON.parse(row.data);
+    const visible = canSee(life.scope, data.resultScope ?? row.scope) ||
+      (row.kind !== "turn" && life.scope === "self" && data.atHome);
     for (const msg of present(row, life.scope)) {
       messages.push(msg);
       messageFragments.push(
-        msg.role !== "assistant" && canSee(life.scope, data.resultScope ?? row.scope)
+        msg.role !== "assistant" && visible
           ? (data.fragments ?? null)
           : null,
       );
       messageRefs.push(
         (msg.role === "assistant"
           ? data.callRefs
-          : canSee(life.scope, data.resultScope ?? row.scope)
+          : visible
             ? data.refs
             : undefined) ?? {},
       );

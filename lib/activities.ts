@@ -30,7 +30,7 @@ export function record(
   endActivity(t);
   t.state.currentActivity = id;
   t.state.activity = experienceLabel(detail,texts.read(t.state.config));
-  const until=detail.kind==="reading" && detail.status && detail.status!=="ok" ? t.now : t.state.nextAt;
+  const until=detail.kind==="reading" && detail.status && detail.status!=="ok" ? t.now : Math.max(t.now,t.state.nextAt);
   t.writes.push(insertActivity(id,t.now,until,visibility??t.state.sharing??"detail",detail,readingTarget));
   return id;
 }
@@ -98,7 +98,7 @@ export async function play(t: Turn, command: GameCommand, eventId: string) {
   const placed = command.op === "move" ? game.moves[prior?.moves.length ?? 0] : undefined;
   if (placed?.note) placed.origin = eventId;
   const id = saved?.id ?? crypto.randomUUID();
-  t.writes.push(
+  if (command.op !== "look") t.writes.push(
     stmt(
       "INSERT INTO play_saves(id,kind,updated,position) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,position=excluded.position",
       id,
@@ -195,10 +195,13 @@ async function project(rows: Row[], preference: Visibility, overrides?: State["c
   const drawingIds=result.filter(a=>a.detail?.kind==="draw").map(a=>a.id);
   if (drawingIds.length) {
     const paintings=await all<{id:string;art:string;title:string}>(`SELECT a.id,min(d.id) AS art,min(d.title) AS title
-      FROM activities a JOIN art_jobs j ON j.made=a.made AND j.peer IS NULL AND j.scope='public' AND j.state='done'
-      JOIN drawings d ON d.id=j.art AND d.scope='public' JOIN works w ON w.id=j.work AND w.scope='public' AND w.state<>'hidden'
-      WHERE a.id IN (SELECT value FROM jsonb_array_elements_text(?::jsonb)) AND (j.id=a.id OR
-        (SELECT count(*) FROM activities same WHERE same.made=a.made AND (same.detail::jsonb#>>'{detail,kind}')='draw')=1)
+      FROM activities a JOIN art_jobs j ON j.peer IS NULL AND j.scope='public' AND j.state='done'
+        AND (j.id=a.id OR (j.made=a.made AND NOT EXISTS(SELECT 1 FROM art_jobs exact WHERE exact.id=a.id)
+          AND (SELECT count(*) FROM art_jobs same WHERE same.made=a.made AND same.scope='public' AND same.peer IS NULL)=1
+          AND (SELECT count(*) FROM activities same WHERE same.made=a.made AND (same.detail#>>'{detail,kind}')='draw')=1))
+      JOIN works w ON w.id=j.work AND w.scope='public' AND w.state<>'hidden'
+      JOIN visible_drawings d ON d.id=j.art AND d.scope='public'
+      WHERE a.id IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))
       GROUP BY a.id HAVING count(*)=1`,JSON.stringify(drawingIds));
     const byId=new Map(paintings.map(p=>[p.id,p]));
     for (const a of result) {

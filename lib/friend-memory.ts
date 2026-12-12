@@ -49,7 +49,7 @@ export async function visibleFriendCard(identity:string,offset=0,limit=64) {
       WHERE q.scope=? AND q.kind='source_quote' AND q.hidden=0 AND l.withdrawn=0 AND l.peer IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))
         AND q.id IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))`,...peers,JSON.stringify(ids),scope,JSON.stringify(peers),JSON.stringify(ids)):[];
   const sourceMap=new Map(sources.map(s=>[s.ref,s]));
-  const pictures=await all<{id:string;title:string;ref:string}>(`SELECT DISTINCT d.id,d.title,'chat-in-'||j.origin AS ref FROM art_jobs j JOIN drawings d ON d.id=j.art
+  const pictures=await all<{id:string;title:string;ref:string}>(`SELECT DISTINCT d.id,d.title,'chat-in-'||j.origin AS ref FROM art_jobs j JOIN visible_drawings d ON d.id=j.art
     WHERE j.scope=? AND d.scope=? AND j.state='done' AND ('chat-in-'||j.origin) IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))`,scope,scope,JSON.stringify(ids));
   return items.map(m=>({id:m.id,kind:m.kind,topic:m.topic,body:m.body,when:m.kind==="promise"?m.quote:null,
     due:m.due?shanghaiDate(m.due):null,status:m.resolved || (m.kind==="followup" && m.expires && m.expires<=Date.now()?3:0),category:m.category,expires:m.expires,

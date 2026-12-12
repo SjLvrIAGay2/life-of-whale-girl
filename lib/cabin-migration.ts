@@ -1,3 +1,4 @@
+import { roomCapacity } from "../config/furniture.ts";
 import { createHash } from "node:crypto";
 import { all, batch, one, query, transaction } from "../db/connection";
 import { furniture, type ObjectKind, type RoomItem, type State } from "../content/initial";
@@ -79,7 +80,7 @@ export async function migrateCabinData() {
       root = cabin.add("cabin", "cabin");
       const sill = cabin.add("sill", "sill");
       cabin.place(sill, { parent: root.id, region: "floor", x: 370, y: 280 });
-      if (state.sleepVersion !== 1 && !state.room.some((i) => i.kind === "alarm") && state.room.length < 18)
+      if (state.sleepVersion !== 1 && !state.room.some((i) => i.kind === "alarm") && state.room.length < roomCapacity)
         state.room.push({ id: "alarm", kind: "alarm", x: furniture.alarm.x, y: furniture.alarm.y });
       for (const entry of [
         ...state.room.filter((i) => i.kind !== "computer"),

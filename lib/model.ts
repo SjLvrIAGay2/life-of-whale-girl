@@ -6,7 +6,6 @@ import { links } from "../config/links";
 import { env } from "cloudflare:workers";
 import { currentOverrides, discardModelCall, recordModelCall } from "../db/resident";
 import { measured, type Meter } from "./telemetry";
-import { groundFriendReply } from "./chat-grounding";
 import { modelContext } from "./model-context";
 type Part =
   | { type: "text"; text: string }
@@ -32,7 +31,7 @@ export async function think(
     instruction,
     data,
     key,
-    model,image,receipt,undefined,task==="persona_replay"?"replay":priority==="chat" && task!=="chat_timing_review",n,
+    model,image,receipt,undefined,task==="persona_replay" || priority==="chat",n,
     ["sleep_review","friend_review","sleep_associations"].includes(task) ? n.sleepReviewTokens : n.modelTokens,signal,task==="sleep_associations",
   )).catch(async error => {
     if (counted) await discardModelCall(now);
@@ -47,7 +46,7 @@ export async function generate(
   image?: string | string[],
   receipt?: (usage?:Meter)=>void,
   endpoint: string=links.defaults.model,
-  conversation:boolean|"replay"=false,
+  conversation=false,
   n=numbers.defaults,
   outputTokens=n.modelTokens,
   signal?: AbortSignal,
@@ -68,7 +67,7 @@ export async function generate(
     const {recent=[],unread=[],visuals,interactions,...environment}=turn;
     messages.push({role:"user",content:JSON.stringify(environment)});
     for(const history of recent) messages.push({
-      role:history.speaker==="鲸鱼娘"?"assistant":"user",
+      role:history.role==="assistant"?"assistant":"user",
       content:JSON.stringify({history}),
     });
     current=JSON.stringify({unread,visuals,interactions});
@@ -104,11 +103,7 @@ export async function generate(
   receipt?.(result.usage);
   const raw = result.choices?.[0]?.message.content ?? "";
   try {
-    const parsed=JSON.parse(raw.replace(/^\s*```(?:json)?|```\s*$/g, ""));
-    if(!turn) return parsed;
-    const answer=groundFriendReply(turn,parsed);
-    return {...answer,grounding:answer===parsed?undefined:answer.grounding,
-      ...(conversation==="replay"?{modelAnswer:parsed}:{})};
+    return JSON.parse(raw.replace(/^\s*```(?:json)?|```\s*$/g, ""));
   } catch {
     throw Error(modelErrors.invalidResponse);
   }

@@ -24,6 +24,8 @@ export const operatorNumbers = {
   turnImageBytes: locked(12 * 1024 * 1024, "一个视觉话轮的图片总字节上限"),
   voiceBytes: locked(8 * 1024 * 1024, "语音识别输入的最大字节数"),
   voiceSampleRate: locked(24000, "PCM/WAV 合成接口的采样率 Hz"),
+  tickLeaseMs: locked(180000, "常驻端单轮执行权的有效期（毫秒）"),
+  drawingLeaseMs: locked(600000, "绘图任务执行权的有效期（毫秒）"),
   modelTimeoutMs: locked(48000, "推理请求超时（毫秒）"),
   drawingTimeoutMs: locked(180000, "绘图请求超时（毫秒）"),
   speechTimeoutMs: locked(85000, "语音请求超时（毫秒）"),

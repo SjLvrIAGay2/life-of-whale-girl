@@ -34,6 +34,10 @@ export const verbKeys: Record<string, keyof typeof texts.defaults> = {
   search: "readSearch",
 };
 
+export function readingFailure(status: string) {
+  const message = readingFailures[status] ?? "资料暂时不可用";
+  return message + "（" + status + "）";
+}
 export const readingFailures: Record<string,string> = {
     no_results:"这次筛选没有匹配条目", end_of_article:"已经到正文末尾", unsupported_source:"这个来源已收起",
     no_subtitles:"这次未取得可读字幕", end_of_subtitles:"已经到字幕末尾", no_frames:"没有可用分镜",

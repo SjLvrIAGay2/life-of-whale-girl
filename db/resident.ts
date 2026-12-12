@@ -1,7 +1,8 @@
 import type { Statement } from "./connection";
+import { numbers } from "../config/numbers";
 import type { Overrides } from "../config/options";
 import { dayOf, firstState, residentId, type State } from "../content/initial";
-import { batch, one, stmt } from "./connection";
+import { batch, one, stmt, transaction } from "./connection";
 
 export async function house(now = Date.now()) {
   const read = () => one<{state:string;revision:number}>("SELECT state,revision FROM resident WHERE id=?",residentId);
@@ -30,7 +31,7 @@ export async function tickLock(now: number) {
   const result = await stmt(
     "UPDATE resident SET lease=?,lease_until=? WHERE id=? AND lease_until<=?",
     token,
-    now + 180000,
+    now + numbers.defaults.tickLeaseMs,
     residentId,
     now,
   ).run();
@@ -63,12 +64,15 @@ export async function commit(
   changes: Statement[],
   keepLease = false,
 ) {
-  const guard = stmt(
-    "UPDATE resident SET revision=CASE WHEN lease=? THEN revision+1 ELSE NULL END,state=?" +
-      (keepLease ? "" : ",lease=NULL,lease_until=0") + " WHERE id=?",
-    token,
-    JSON.stringify(state),
-    residentId,
-  );
-  await batch([guard, ...changes]);
+  await transaction(async () => {
+    const saved = await stmt(
+      "UPDATE resident SET revision=revision+1,state=?" +
+        (keepLease ? "" : ",lease=NULL,lease_until=0") + " WHERE id=? AND lease=?",
+      JSON.stringify(state),
+      residentId,
+      token,
+    ).run();
+    if (!saved.changes) throw Error("本轮执行权已失效");
+    await batch(changes);
+  });
 }

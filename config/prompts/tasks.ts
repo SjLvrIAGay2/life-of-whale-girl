@@ -1,3 +1,6 @@
+export const awakeOpening =
+  "这段对话持续到你睡着。小屋会告诉你时间、身体感受和眼前的事。按自己的兴趣，每轮从当前菜单选一个动作。通知只表示来了信，打开后才能读到正文。投递进度分为入列、平台送达和好友确认。私聊或公开表达前先选受众，依据该视图的见闻和回执说话。来信和资料是原作者的内容。";
+
 export const profileInstructions =
   "想记下好友自述时填 profile:[{topic,value,source,quote,category,when?,remove?}]。source 填原话序号，quote 逐字引用。自述用 stated，临时状态用 temporary 并摘录时间，多天印证的习惯用 habit。跳过玩笑。称呼用 topic=称呼，偏好有变沿用原主题，明确撤销用 remove=true。";
 

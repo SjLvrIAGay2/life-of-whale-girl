@@ -1,7 +1,7 @@
 import { qqErrors } from "../../config/texts/errors.ts";
 import { links } from "../../config/links.ts";
 import { env } from "cloudflare:workers";
-import { all, batch, one, stmt } from "../../db/connection";
+import { all, batch, one, stmt, transaction } from "../../db/connection";
 import type { ChatLine } from "../../db/messages";
 import { assetBytes, communitySticker } from "../community-art";
 import { synthesize } from "../speech";
@@ -28,22 +28,26 @@ function deliveryEvent(id:string,status:string,at:number) {
 // Both the HTTP response and a later authenticated bridge receipt settle the original operation.
 export async function confirmQQDelivery(id:string,peer:string,platformId:string,at=Date.now()) {
   if (![id,peer,platformId].every(s=>typeof s==="string" && s.length>0 && s.length<=180)) return false;
-  const scope="chat:"+await identityFor(peer);
-  const match=`FROM messages m JOIN deliveries d ON m.id=d.id
-    WHERE m.id=? AND m.peer=? AND m.side='out' AND d.state='sent' AND m.qq_index=?`;
-  const args=[id,peer,platformId];
-  await batch([
-    stmt(`UPDATE deliveries SET state='sent',next_try=0,token=NULL WHERE id=? AND state IN ('sending','unknown')
-      AND EXISTS(SELECT 1 FROM messages WHERE id=? AND peer=? AND side='out')`,id,id,peer),
-    stmt(`UPDATE messages SET qq_index=? WHERE id=? AND peer=? AND qq_index IS NULL
-      AND EXISTS(SELECT 1 FROM deliveries WHERE id=? AND state='sent')`,platformId,id,peer,id),
-    deliveryEvent(id,"sent",at),
-    stmt(`INSERT INTO memories(id,made,scope,kind,body,source,evidence)
-      SELECT 'chat-out-'||m.id,?,?, 'conversation',coalesce(nullif(m.body,''),'发了一张图片。'),m.id,jsonb_build_array('delivery/'||m.id||'/sent')
-      `+match+" ON CONFLICT DO NOTHING",at,scope,...args),
-    stmt("UPDATE memories SET resolved=1 WHERE kind='promise' AND closed_by=? AND EXISTS(SELECT 1 "+match+")","chat-out-"+id,...args),
-  ]);
-  return !!await one("SELECT 1 "+match,...args);
+  return transaction(async () => {
+    const target = await one<{ state:string; qq_index:string|null }>(`SELECT d.state,m.qq_index
+      FROM messages m JOIN deliveries d ON m.id=d.id
+      WHERE m.id=? AND m.peer=? AND m.side='out' AND d.state IN ('sending','unknown','sent')
+      FOR UPDATE OF m,d`,id,peer);
+    if (!target || (target.qq_index !== null && target.qq_index !== platformId)) return false;
+    if (target.state === "sent" && target.qq_index === platformId) return true;
+    const scope="chat:"+await identityFor(peer);
+    await batch([
+      stmt("UPDATE deliveries SET state='sent',next_try=0,token=NULL WHERE id=?",id),
+      stmt("UPDATE messages SET qq_index=? WHERE id=? AND qq_index IS NULL",platformId,id),
+      deliveryEvent(id,"sent",at),
+      stmt(`INSERT INTO memories(id,made,scope,kind,body,source,evidence)
+        SELECT 'chat-out-'||id,?,?, 'conversation',coalesce(nullif(body,''),'发了一张图片。'),id,jsonb_build_array('delivery/'||id||'/sent')
+        FROM messages WHERE id=? AND withheld=0 ON CONFLICT DO NOTHING`,at,scope,id),
+      stmt("UPDATE memories SET resolved=1 WHERE kind='promise' AND closed_by=? AND scope IN (?,?)",
+        "chat-out-"+id,scope,"chat:"+peer),
+    ]);
+    return true;
+  });
 }
 export async function recoverQQDeliveries() {
   // Uploading with srv_send_msg=false has no recipient-visible effect. Once the message
@@ -114,8 +118,8 @@ export async function deliverQQ(now=Date.now()) {
       } else if (m.art) {
         const sticker = communitySticker(m.art);
         const image = sticker ? { png: assetBytes(sticker.data), svg: "" } : await one<{ svg: string; png: Uint8Array | number[] | null }>(
-          "SELECT svg,png FROM drawings WHERE id=? AND scope IN ('public',?)",
-          m.art,"chat:"+await identityFor(m.peer),
+          "SELECT svg,png FROM visible_drawings WHERE id=? AND scope IN ('public',?,?)",
+          m.art,"chat:"+m.peer,"chat:"+await identityFor(m.peer),
         );
         if (!image) {status="suppressed";continue;}
         const data = image.png
@@ -137,11 +141,14 @@ export async function deliverQQ(now=Date.now()) {
         payload.msg_type = 7;
         payload.media = { file_info: file.file_info };
       }
-      status = "unknown";
       // Preparing audio or uploading an image can outlive a source withdrawal.
       const sendable=async()=>{
         const at=now+Math.max(0,Date.now()-started);
-        if (await one("SELECT 1 FROM messages WHERE id=? AND withheld=1",m.id)) return false;
+        if (!await one("SELECT 1 FROM messages WHERE id=? AND peer=? AND withheld=0 AND withdrawn=0",m.id,m.peer)) return false;
+        if (m.art && !communitySticker(m.art) && !await one(
+          "SELECT 1 FROM visible_drawings WHERE id=? AND scope IN ('public',?,?)",
+          m.art,"chat:"+m.peer,"chat:"+await identityFor(m.peer),
+        )) return false;
         if (m.reply_to) {
           // Switching transport keeps the original recipient and the intent of this reply.
           return !!await one(`SELECT 1 FROM messages WHERE id=? AND peer=? AND side='in' AND withdrawn=0 AND withheld=0
@@ -152,10 +159,11 @@ export async function deliverQQ(now=Date.now()) {
       const send = async () => {
         if (!await sendable()) return "suppressed";
         const fence=await stmt(`UPDATE deliveries d SET state='sending' FROM messages m WHERE d.id=? AND d.token=?
-          AND d.state IN ('preparing','sending') AND m.id=d.id AND m.withheld=0 AND NOT EXISTS(
+          AND d.state IN ('preparing','sending') AND m.id=d.id AND m.withheld=0 AND m.withdrawn=0 AND NOT EXISTS(
             SELECT 1 FROM outgoing_sources o JOIN sources s ON s.id=o.source_id WHERE o.message_id=m.id AND
               (s.status<>'active' OR s.version<>o.source_version))`,m.id,token).run();
-        if (!fence.changes) return "unknown";
+        if (!fence.changes) return "suppressed";
+        status = "unknown";
         httpStatus=undefined; code=undefined;
         const r = await fetch(base + "/messages", {method:"POST",headers,body:JSON.stringify(payload),signal:AbortSignal.timeout(10000)});
         httpStatus=r.status;
@@ -164,7 +172,7 @@ export async function deliverQQ(now=Date.now()) {
         code=rawCode===undefined ? undefined : Number(rawCode);
         if (r.ok && (code === undefined || code === 0)) {
           sentIndex=receipt?.ext_info?.ref_idx || receipt?.id;
-          return typeof sentIndex==="string" && sentIndex.length ? "sent" : "unknown";
+          return typeof sentIndex==="string" && sentIndex.length && sentIndex.length<=180 ? "sent" : "unknown";
         }
         return r.status===429 ? "retry" : r.status>=500 ? "unknown" : "rejected";
       };
@@ -174,7 +182,7 @@ export async function deliverQQ(now=Date.now()) {
       sending=Date.now();
       // Retry only an explicitly refused reference or media format. An ambiguous POST is never repeated.
       for (;;) {
-        status="unknown";
+        status="retry";
         status = await send();
         if (status !== "rejected") break;
         if (withReference && [304026,304027,304103,40034005,40034024,40034026,40034128].includes(code ?? 0)) {
@@ -184,12 +192,14 @@ export async function deliverQQ(now=Date.now()) {
           delete payload.media; payload.msg_type=0; payload.content=m.body;
         } else break;
       }
-    } catch {
-      /* Preserve the delivery stage for safe retry or inspection. */
+    } catch (error) {
+      console.error(JSON.stringify({operation:"qq_delivery",status,detail:failureReason(error)}));
     } finally {
       if (status==="sent" && sentIndex) {
         if (await confirmQQDelivery(m.id,m.peer,sentIndex)) events++;
-      } else {
+        else status="unknown";
+      }
+      if (status!=="sent") {
         const finalState=status==="retry" && m.attempts>=2 ? "failed" : status;
         const next=finalState==="retry"?Date.now()+5000*(m.attempts+1):0;
         const writes=[stmt("UPDATE deliveries SET state=?,next_try=?,token=NULL WHERE id=? AND token=?",finalState,next,m.id,token)];
@@ -206,11 +216,14 @@ export async function deliverQQ(now=Date.now()) {
 }
 async function permitsQQOpener(line:ChatLine,now:number) {
   const identity=await identityFor(line.peer);
-  const [friend,quiet,prefs,turn]=await Promise.all([
+  const [friend,quiet,prefs,reminderRecord]=await Promise.all([
     one("SELECT 1 FROM channel_state WHERE id=?","friend/"+line.peer),
     one("SELECT 1 FROM channel_state WHERE id=?","chat-quiet/"+identity),contactPreferences(identity,now),
-    one<{intent:string}>("SELECT (details::jsonb#>>'{intent}') AS intent FROM reply_turns WHERE id=?",line.batch_id),
+    one(`SELECT 1 FROM recallable_memories WHERE kind='promise' AND closed_by=? AND scope IN (?,?)
+        AND (expires IS NULL OR expires>?)
+      UNION ALL SELECT 1 FROM reply_turns WHERE id=? AND details::jsonb->>'intent'='reminder' LIMIT 1`,
+      "chat-out-"+line.id,"chat:"+identity,"chat:"+line.peer,now,line.batch_id),
   ]);
-  const reminder=turn?.intent==="reminder";
+  const reminder=!!reminderRecord;
   return !!friend && !quiet && channelPreference(prefs,reminder)!=="web" && contactAllowed(prefs,now,reminder);
 }

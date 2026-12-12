@@ -146,9 +146,9 @@ export function resolveChoice(options: Option[], choice: Choice) {
   }) as Args;
   for (const [field, values] of Object.entries((option.data.picks as Picks | undefined) ?? {})) {
     if (args[field] === undefined) continue;
-    const selected = values[String(args[field])];
-    if (selected === undefined) throw Error("请从本轮菜单中重新选择" + field + "，旧回执里的编号已经失效。");
-    args[field] = selected;
+    const key = String(args[field]);
+    if (!Object.hasOwn(values, key)) throw Error("请从本轮菜单中选择 " + field);
+    args[field] = values[key];
   }
   return { option, args };
 }

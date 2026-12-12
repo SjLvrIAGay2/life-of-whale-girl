@@ -3,10 +3,10 @@ import { texts } from "../../config/texts";
 import { drawingReview } from "../../config/prompts/tasks";
 import { numbers } from "../../config/numbers";
 import { residentId } from "../../content/initial";
-import { batch, one, stmt } from "../../db/connection";
+import { batch, one, stmt, transaction } from "../../db/connection";
 import { house } from "../../db/resident";
 import { think } from "../model";
-import { drawImage } from "../atelier";
+import { drawImage, DrawingRequestError } from "../atelier";
 import { failureReason } from "../diagnostics";
 import { newWork, workStep } from "../works";
 import { clip, siteScope, privateScope, type Turn, remember } from "./turn";
@@ -87,16 +87,16 @@ async function paint(t: Turn, scope: string, idea: string, style: string, work: 
   }
   t.writes.push(
     workStep(work, scope, t.now, title, { evidence: record.id, art: id, level: "drawing" }),
-    stmt("UPDATE works SET updated=?,next='' WHERE id=? AND scope=? AND state='active'", t.now, work, scope),
   );
   return id;
 }
 type ArtJob = { id: string; scope: string; work: string; idea: string; style: string; attempts: number };
 const transportRetryKey = "art-transport-retry-at";
-const offline = (detail?: string | null) => /^(ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|UND_ERR_(CONNECT_TIMEOUT|SOCKET))$/.test(detail ?? "");
+const offlineBackoffMinutes = [5, 15, 30];
+const offline = (detail?: string | null) => /^(ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|TimeoutError|UND_ERR_(CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|SOCKET))$/.test(detail ?? "");
 export function drawingStatus(state: string, detail?: string | null) {
   if (offline(detail) && (state === "failed" || state === "pending"))
-    return state === "pending" ? "画具暂时连不上，画稿要求已保留，小屋会稍后重试。可以先做别的事。"
+    return state === "pending" ? "画具暂时连不上，画稿要求已保留，小屋会稍后重试。"
       : "上次画具没连上，画稿要求已保留。想继续时可以回到原作续画。";
   const labels: Record<string, string> = { pending: "已排队", running: "绘制中", done: "已完成", failed: "未能完成，画稿要求已保留", paused: "已暂存", cancelled: "已取消" };
   return labels[state] ?? state;
@@ -171,80 +171,69 @@ export function processPainting(now = Date.now()) {
   return painting;
 }
 async function runPainting(now: number) {
-  const job = await one<ArtJob>(
-    `SELECT * FROM art_jobs WHERE state IN ('pending','running') AND due<=? AND
-      coalesce((SELECT value FROM channel_state WHERE id=?),'0')::bigint<=? ORDER BY due,made,ordinal LIMIT 1`,
-    now, transportRetryKey, now,
-  );
-  if (!job) return "idle";
   const lease = crypto.randomUUID();
-  const claimed = await stmt(
-    "UPDATE art_jobs SET lease=?,state='running',due=?,attempts=attempts+1 WHERE id=? AND state IN ('pending','running') AND due<=?",
-    lease,
-    now + 600000,
-    job.id,
-    now,
-  ).run();
-  if (!claimed.changes) return "busy";
+  const job = await one<ArtJob>(`WITH next_job AS (
+    SELECT j.id FROM art_jobs j JOIN works w ON w.id=j.work AND w.scope=j.scope
+    WHERE j.state IN ('pending','running') AND j.due<=? AND w.state='active'
+      AND coalesce((SELECT value FROM channel_state WHERE id=?),'0')::bigint<=?
+    ORDER BY j.due,j.made,j.ordinal LIMIT 1 FOR UPDATE OF j SKIP LOCKED
+  ) UPDATE art_jobs j SET lease=?,state='running',due=?,attempts=attempts+1
+    FROM next_job n WHERE j.id=n.id RETURNING j.id,j.scope,j.work,j.idea,j.style,j.attempts`,
+    now,transportRetryKey,now,lease,now+numbers.defaults.drawingLeaseMs);
+  if (!job) return "idle";
+  const started = Date.now();
+  const t: Turn = { state: (await house(now)).state, now, writes: [], newMem: [] };
+  const base = await one<{ value: string }>(
+    "SELECT value FROM channel_state WHERE id=?",
+    "art-base/" + job.id,
+  );
+  let art: string;
   try {
-    const t: Turn = { state: (await house(now)).state, now, writes: [], newMem: [] };
-    const base = await one<{ value: string }>(
-      "SELECT value FROM channel_state WHERE id=?",
-      "art-base/" + job.id,
-    );
-    const art = await paint(t, job.scope, job.idea, job.style, job.work, base?.value);
-    // Finishing a job saves an image and puts an event on the desk. Only a separate
-    // send_qq decision can put that image in a friend's outbox.
+    art = await paint(t, job.scope, job.idea, job.style, job.work, base?.value);
+  } catch (error) {
+    const detail = failureReason(error);
+    const disconnected = offline(detail);
+    const temporary = disconnected || (error instanceof DrawingRequestError &&
+      (error.status === 408 || error.status === 429 || error.status >= 500));
+    const status = temporary && job.attempts < offlineBackoffMinutes.length ? "pending" : "failed";
+    const at = now + Math.max(0, Date.now() - started);
+    const retryMinutes = disconnected
+      ? offlineBackoffMinutes[Math.min(job.attempts,offlineBackoffMinutes.length)-1]
+      : job.attempts;
+    const retryAt = at + retryMinutes * 60000;
+    return transaction(async () => {
+      const saved = await stmt(
+        "UPDATE art_jobs SET state=?,detail=?,due=?,lease=NULL WHERE id=? AND state='running' AND lease=?",
+        status, detail, status === "pending" ? retryAt : at, job.id, lease,
+      ).run();
+      if (!saved.changes) return "cancelled";
+      if (disconnected) await stmt(`INSERT INTO channel_state(id,value) VALUES(?,?)
+        ON CONFLICT(id) DO UPDATE SET value=greatest(channel_state.value::bigint,excluded.value::bigint)::text`,
+        transportRetryKey, String(retryAt)).run();
+      if (status === "failed")
+        await stmt(`INSERT INTO life_events(id,kind,ref,scope,at,detail)
+          VALUES(?,'drawing',?,?,?,?) ON CONFLICT DO NOTHING`,
+          "drawing/" + job.id + "/failed", job.id, job.scope, at, disconnected ? "unavailable" : "failed").run();
+      return status;
+    });
+  }
+
+  return transaction(async () => {
+    const owned = await one(`SELECT 1 FROM art_jobs j JOIN works w ON w.id=j.work AND w.scope=j.scope
+      WHERE j.id=? AND j.lease=? AND j.state='running' AND w.state='active' FOR UPDATE OF j,w`, job.id, lease);
+    if (!owned) return "cancelled";
+    if (base && !await one("SELECT 1 FROM visible_drawings WHERE id=? AND scope IN ('public',?)",base.value,job.scope)) {
+      await stmt("UPDATE art_jobs SET state='cancelled',lease=NULL WHERE id=?",job.id).run();
+      return "cancelled";
+    }
     await batch([
-      stmt(
-        `UPDATE resident SET revision=CASE WHEN EXISTS
-      (SELECT 1 FROM art_jobs WHERE id=? AND lease=? AND state='running') THEN revision+1 ELSE NULL END WHERE id=?`,
-        job.id,
-        lease,
-        residentId,
-      ),
+      stmt("UPDATE resident SET revision=revision+1 WHERE id=?", residentId),
       ...t.writes,
       stmt("UPDATE art_jobs SET state='done',art=?,due=?,lease=NULL,detail='' WHERE id=?", art, t.now, job.id),
       stmt("UPDATE works SET state='done',next='',updated=? WHERE id=?", t.now, job.work),
-      stmt(
-        "INSERT INTO life_events(id,kind,ref,scope,at,detail) VALUES(?,'drawing',?,?,?,'done')",
-        "drawing/" + job.id + "/done",
-        job.id,
-        job.scope,
-        t.now,
-      ),
+      stmt("INSERT INTO life_events(id,kind,ref,scope,at,detail) VALUES(?,'drawing',?,?,?,'done')",
+        "drawing/" + job.id + "/done", job.id, job.scope, t.now),
     ]);
     return "done";
-  } catch (error) {
-    const status = job.attempts >= 2 ? "failed" : "pending", at = Date.now();
-    const detail = failureReason(error);
-    const retryAt = at + 60000 * (offline(detail) ? [5, 15, 30][Math.min(job.attempts, 2)] : job.attempts + 1);
-    const writes = [
-      stmt(
-        "UPDATE art_jobs SET state=?,detail=?,due=?,lease=NULL WHERE id=? AND lease=?",
-        status,
-        detail,
-        retryAt,
-        job.id,
-        lease,
-      ),
-    ];
-    if (offline(detail)) writes.push(stmt(`INSERT INTO channel_state(id,value)
-      SELECT ?,? FROM art_jobs WHERE id=? AND state=? AND detail=? AND due=? AND lease IS NULL
-      ON CONFLICT(id) DO UPDATE SET value=greatest(channel_state.value::bigint,excluded.value::bigint)::text`,
-      transportRetryKey, String(retryAt), job.id, status, detail, retryAt));
-    if (status === "failed")
-      writes.push(
-        stmt(
-          `INSERT INTO life_events(id,kind,ref,scope,at,detail)
-      SELECT ?,'drawing',id,scope,?,? FROM art_jobs WHERE id=? AND state='failed' ON CONFLICT DO NOTHING`,
-          "drawing/" + job.id + "/failed",
-          at,
-          offline(detail) ? "unavailable" : "failed",
-          job.id,
-        ),
-      );
-    const [saved] = await batch(writes);
-    return saved.changes ? status : "cancelled";
-  }
+  });
 }

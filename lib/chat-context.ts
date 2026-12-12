@@ -6,7 +6,7 @@ import { communitySticker } from "./community-art";
 import { deliveredChatLine } from "./conversation";
 import { messageTiming, shanghaiDate, type SleepInterval } from "./chat-timing";
 
-const speaker = (side: ChatLine["side"]) => side === "in" ? "好友" : "鲸鱼娘";
+const speaker = (side: ChatLine["side"]) => side === "in" ? "好友" : "我";
 const channel = (peer: string) => peer.startsWith("qq-") ? "QQ" : "站内私信";
 
 function excerpt(text: string, limit: number) {
@@ -119,6 +119,7 @@ export async function chatContext(peers: string[], inbox: ChatLine[],state:State
   const [quotes,timings]=await Promise.all([quotedMessages(lines),messageTimings(lines,state,now)]);
   const part=(line:ChatLine,limit:number)=>({...chatPart(line,quotes,limit),timing:timings.get(line.id)});
   const recent = window.map(turn => ({
+    role: turn[0].side==="in" ? "user" : "assistant",
     speaker: speaker(turn[0].side),
     channel: channel(turn[0].peer),
     time: shanghaiDate(turn[0].made),

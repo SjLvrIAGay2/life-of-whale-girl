@@ -1,3 +1,4 @@
+import { roomCapacity } from "../../config/furniture.ts";
 import { furniture, type ObjectKind, type State } from "../../content/initial";
 import type { Item, Destination } from "../cabin-model";
 import type { Cabin } from "../cabin-store";
@@ -437,7 +438,7 @@ export class Physical {
       const item = trial.spawn(kind),
         base = { parent: this.root.id, region: "floor" };
       const count = [...trial.items.values()].filter((i) => i.art && trial.path(i).includes(item)).length;
-      if (trial.scene().length + count > 18) return;
+      if (trial.scene().length + count > roomCapacity) return;
       const reserved = [this.foot, this.state.storagePoint!],
         f = furniture[kind];
       const [w, d] = item.props.size;

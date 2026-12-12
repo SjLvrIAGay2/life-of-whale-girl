@@ -1,4 +1,6 @@
+import { roomCapacity } from "../../config/furniture.ts";
 import { env } from "cloudflare:workers";
+import { numbers } from "../../config/numbers";
 import { dayOf, furniture, type ObjectKind } from "../../content/initial";
 import { all, one } from "../../db/connection";
 import type { Item, Destination } from "../cabin-model";
@@ -10,6 +12,7 @@ import { pageVersion, stack, type Page } from "./app-pages";
 import { available, type ToolName } from "./react-tools";
 import { canSee, peerOf, type Acting, type Candidate, type LogRow, type Note } from "./awake";
 import { combineRefs, type SourceRefs } from "./context";
+import { pendingPromises } from "./memory-recall";
 import { mediaOptions } from "./media-tools";
 import { siteOptions } from "./site-tools";
 import {
@@ -151,8 +154,7 @@ function roomOptions(t: Acting, p: Physical, add: Add) {
   const selected = objects.find((i) => i.id === life.target);
   const scene = cabin.scene(),
     storedFits = (item: Item) =>
-      scene.length + [...cabin.items.values()].filter((i) => i.art && cabin.path(i).includes(item)).length <=
-      18;
+      scene.length + [...cabin.items.values()].filter((i) => i.art && cabin.path(i).includes(item)).length <= roomCapacity;
   const page = Number(life.section?.match(/^(?:items|storage)-(\d+)$/)?.[1] ?? 1);
   const prefix = storage ? "storage-" : "items-";
   const shown = objects.slice((page - 1) * 12, page * 12);
@@ -330,7 +332,7 @@ function roomOptions(t: Acting, p: Physical, add: Add) {
         );
     }
   }
-  if (t.life.scope === "public" && life.area === "furniture" && t.state.room.length < 18)
+  if (t.life.scope === "public" && life.area === "furniture" && scene.length < roomCapacity)
     for (const [kind, f] of Object.entries(furniture)) {
       const at = p.newFurnitureSpot(kind as ObjectKind);
       if (at)
@@ -476,21 +478,26 @@ function sceneMenu(
   return legacy ? unique : unique.map(navigationOption);
 }
 
-function nextNavigation(options: Option[], area: string | undefined, p: Physical) {
+function nextNavigation(options: Option[], area: string | undefined, p: Physical, scope: string) {
   if (!area) return;
   const find = (test: (o: Option) => boolean) => options.find(test);
   const byName = (name: EntryName) => find(o => o.entry === name);
   const go = (place: string) => find(o => o.entry === "look" && o.fixed.place === place);
   const open = (kind: string) => find(o => o.entry === "look" && typeof o.fixed.device === "string" && !o.fixed.app && o.fixed.area === kind);
   switch (area) {
-    case "site": return byName("site_inspect_draft") ?? find(o => o.entry === "look" && o.data.editor === true)
+    case "site": return scope !== "self" ? find(o => o.entry === "focus" && o.fixed.audience === "self") : byName("site_inspect_draft") ?? find(o => o.entry === "look" && o.data.editor === true)
       ?? open("computer") ?? go("computer");
     case "studio": return byName("works") ?? go("desk");
     case "memory": return byName("promises") ?? byName("recall");
     case "bili": case "heybox": case "reading": {
-      const site = area === "reading" ? "bili" : area;
-      return byName(site === "bili" ? "bili_list_bookmarks" : "heybox_list_bookmarks")
-        ?? find(o => o.entry === "look" && typeof o.fixed.app === "string" && !o.fixed.section && appKind(p.cabin.get(o.fixed.app)) === site)
+      const matches = (app: unknown) => {
+        if (typeof app !== "string") return false;
+        const kind = appKind(p.cabin.get(app));
+        return area === "reading" ? kind === "bili" || kind === "heybox" : kind === area;
+      };
+      return find(o => (o.entry === "bili_list_bookmarks" || o.entry === "heybox_list_bookmarks") && matches(o.data.app))
+        ?? find(o => o.entry === "look" && o.fixed.section === "bookmarks" && matches(o.fixed.app))
+        ?? find(o => o.entry === "look" && !o.fixed.section && matches(o.fixed.app))
         ?? open("phone") ?? open("computer")
         ?? find(o => o.entry === "pick_up" && typeof o.fixed.target === "string" && p.cabin.get(o.fixed.target).type === "phone")
         ?? go("computer");
@@ -626,6 +633,7 @@ export async function mountScene(
   const pick = (kind: string, list: { id: string; label: string }[]) =>
     Object.fromEntries(list.map((c) => [opaque(seed, kind, c.id), c.id]));
   const peerIds = pick("peer", peers);
+  const settings = numbers.read(t.state.config);
   const peerLabels = peers.map((c) => c.label + "=" + opaque(seed, "peer", c.id)).join("、");
   for (const audience of ["self", "public"]) add("focus", { audience });
   for (const c of peers)
@@ -643,7 +651,7 @@ export async function mountScene(
         ? t.state.inBed || [...p.cabin.items.values()].some((i) => i.type === "bed" && p.approach(i))
           ? "到床上休息"
           : "原地休息"
-        : entries[entry].description) + (peerLabels ? " · " + peerLabels : ""),
+        : entries[entry].description) + (entry === "rest" ? " · 默认 " + settings.restMinutes + " 分钟" : "") + (peerLabels ? " · " + peerLabels : ""),
       { picks: peers.length ? { [field]: peerIds } : {} },
       entry === "wait" ? "" : p.stamp(),
     );
@@ -669,19 +677,22 @@ export async function mountScene(
       defaults,
     );
   };
-  const promises = known("promise");
-  const scheduled = new Set((promises.length ? await all<{ id: string }>(
-    "SELECT id FROM available_memories WHERE id=ANY(?::text[]) AND kind='promise' AND resolved=0 AND due IS NOT NULL AND scope IN ('public',?)",
-    promises.map(c => c.id), scope,
-  ) : []).map(r => r.id));
+  const remembered = known("promise");
+  const active = new Map((remembered.length ? await all<{id:string;scope:string;due:number|null}>(
+    `SELECT id,audience AS scope,CASE WHEN expires IS NULL OR expires>due THEN due END AS due FROM (${pendingPromises}) p WHERE id=ANY(?::text[])
+     AND audience IN ('public',?) AND (expires IS NULL OR expires>?)`,
+    remembered.map(c => c.id), scope, t.now,
+  ) : []).map(row => [row.id,row]));
+  const promises = remembered.filter(c => active.has(c.id));
+  const personal = promises.filter(c => active.get(c.id)?.scope === scope);
   for (const c of [
     ...known("delivery"),
     ...known("drawing"),
-    ...promises.filter(c => scheduled.has(c.id)),
+    ...promises.filter(c => active.get(c.id)?.due != null),
     ...known("alarm"),
     ...peers.map((x) => ({ ...x, kind: "mail" })),
   ] as Candidate[]) {
-    const due = c.kind === "alarm" ? t.state.alarms?.[c.id] : undefined;
+    const due = c.kind === "alarm" ? t.state.alarms?.[c.id] : c.kind === "promise" ? active.get(c.id)?.due : undefined;
     if (c.kind === "alarm" && !due) continue;
     for (const entry of ["wait_for_event", "rest_for_event"] as const)
       optionsFrom(
@@ -730,7 +741,7 @@ export async function mountScene(
   const arts = artCandidates.filter((c) => artIds.has(c.id));
   if (qq && peer && paired.has(peer)) {
     const art = arts,
-      promises = known("promise"),
+      promises = personal,
       picks: Picks = {};
     if (art.length) picks.art = pick("art", art);
     if (promises.length) picks.fulfills = pick("promise", promises);
@@ -794,6 +805,11 @@ export async function mountScene(
         }
       }
     }
+    for (const c of known("historyLetter").filter(c => c.page)) {
+      if (page.kind === "letter" && page.id === c.id && (page.page === c.page || page.nextPage === c.page)) continue;
+      optionsFrom("open_letter", "id", { ...c, label: "重读第 " + c.page + " 页 · " + c.label },
+        [], { device: device!.id, app: app!.id }, screenStamp, { page: c.page });
+    }
     if (page.kind === "letter" && page.id && page.nextPage)
       optionsFrom(
         "open_letter",
@@ -818,14 +834,9 @@ export async function mountScene(
     add("recall", {}, ["cue", "page"]);
     add("promises", {}, ["page"]);
     if (scope === "self") add("note_personal_promise", {}, ["text", "when", "due"]);
-    for (const c of [...known("memory"), ...known("promise")])
+    for (const c of [...known("memory"), ...promises])
       optionsFrom("read_memory", "id", c, [], {}, "", c.page ? { page: c.page } : {});
-    for (const c of known("promise"))
-      if (
-        scope !== "public" &&
-        (await one("SELECT 1 FROM available_memories WHERE id=? AND scope=? AND resolved=0", c.id, scope))
-      )
-        optionsFrom("resolve_promise", "id", c);
+    for (const c of personal) optionsFrom("resolve_promise", "id", c);
   }
   if (p.near("desk").length) {
     const desk = p.near("desk")[0],
@@ -910,7 +921,7 @@ export async function mountScene(
     [o.model ?? o.entry, JSON.stringify(o.modelFixed ?? o.fixed), o.label].join(" "),
   );
   const lastTurn = recentRows.findLast(row => row.kind === "turn");
-  const next = !legacy && lastTurn && JSON.parse(lastTurn.data).name === "look" && nextNavigation(unique, area, p);
+  const next = !legacy && lastTurn && JSON.parse(lastTurn.data).name === "look" && nextNavigation(unique, area, p, scope);
   const here = t.state.position!;
   return {
     options: unique,
@@ -934,6 +945,8 @@ export async function mountScene(
       "，前台 " +
       (app?.id ?? device?.id ?? "未开屏") +
       "。" + (next ? "\n此处可直接选择 " + (next.model ?? next.entry) + " " + JSON.stringify(next.modelFixed ?? next.fixed) + " " + next.label : "") +
+      (unique.some(o => o.entry === "wait_for_event" || o.entry === "rest_for_event")
+        ? "\n等待事件时，默认 " + settings.eventReviewMinutes + " 分钟后回看。" : "") +
       "\n现在可选\n" +
       descriptions.join("\n"),
   };

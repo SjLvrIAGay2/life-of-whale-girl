@@ -4,6 +4,7 @@ import { numbers } from "../config/numbers";
 import { all, one, query, transaction } from "../db/connection";
 import { currentOverrides } from "../db/resident";
 import type { Memory } from "../db/memories";
+import { failureReason } from "./diagnostics";
 import { timeMemory } from "./telemetry";
 
 export function vectorLiteral(vector: Float32Array) {
@@ -61,13 +62,20 @@ export async function semanticHits(scopes:string[], cue:string, excludeIds:strin
   const encoder=env.WHALE_MEMORY_EMBED;
   if (!encoder || !cue.trim() || !scopes.length) return [];
   const n=numbers.read(await currentOverrides());
-  const [vector]=await timeMemory("encode",encoder.encode([cue.slice(0,n.queryChars)],true));
+  let encoded: string;
+  try {
+    const [vector]=await timeMemory("encode",encoder.encode([cue.slice(0,n.queryChars)],true));
+    encoded=vectorLiteral(vector);
+  } catch (error) {
+    console.error(JSON.stringify({operation:"memory_encode",reason:failureReason(error)}));
+    return [];
+  }
   const column=range?.observed?"observed_at":"occurred_at";
   const rows=await timeMemory("vector",all<Memory & {score:number}>(`SELECT m.*, 1-(e.embedding <=> $1::vector(512)) AS score
     FROM memory_embeddings e JOIN recallable_memories m ON m.id=e.memory_id AND m.content_version=e.content_version
     WHERE e.model_id=$2 AND m.scope=ANY($3::text[]) AND m.id<>ALL($4::text[]) AND (m.expires IS NULL OR m.expires>$5)
       AND ${kind==="style"?"m.kind='style'":"m.kind<>'style'"} AND ($6::timestamptz IS NULL OR m.${column}>=$6 AND m.${column}<$7)
-    ORDER BY e.embedding <=> $1::vector(512),m.id LIMIT $8`,vectorLiteral(vector),encoder.model,scopes,excludeIds,now,
+    ORDER BY e.embedding <=> $1::vector(512),m.id LIMIT $8`,encoded,encoder.model,scopes,excludeIds,now,
     range?new Date(range.from):null,range?new Date(range.until):null,Math.max(48,n.memoryCount)));
   return rows.filter(row=>row.score>=n.memorySimilarity).map(memory=>({memory,score:memory.score}));
 }

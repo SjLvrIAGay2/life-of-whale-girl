@@ -1,3 +1,4 @@
+import { sitePageLimit } from "../../config/site.ts";
 import { z } from "zod";
 import { catalog } from "./react-tools";
 
@@ -73,10 +74,10 @@ export const entries = {
   }),
   focus: catalog.focus,
   wait: tool("等若干分钟或等到上海当地时刻。", duration),
-  rest: tool("到床上或原地休息，选择时长或结束时刻。", duration),
+  rest: tool("到床上或原地休息，可选时长或结束时刻。", duration),
   try_sleep: catalog.try_sleep,
-  wait_for_event: tool("等选定的事件，默认一小时后回看，也可指定截止时间。", event),
-  rest_for_event: tool("休息到选定事件发生，默认一小时后回看，也可指定截止时间。", event),
+  wait_for_event: tool("等选定事件发生，可指定截止时间。", event),
+  rest_for_event: tool("休息到选定事件发生，可指定截止时间。", event),
   set_alarm: tool("设置伸手可及的这只闹钟。", { target: id, time: short }),
   pick_up: tool("将这件物品拿在手中。", { target: id }),
   put_down: tool("把手中的物品放到选定落点。", { target: id, to: id }),
@@ -162,7 +163,7 @@ export const entries = {
   site_add_page: tool("新建一个页面。", { page: slug, title }),
   site_rename_page: tool("修改已有页面的标题。", { page: id, title }),
   site_remove_page: tool("移除选中的子页面。", { page: id }),
-  site_set_navigation: tool("按照给出的页面顺序设置导航。", { nav: z.array(id).max(18) }),
+  site_set_navigation: tool("按照给出的页面顺序设置导航。", { nav: z.array(id).max(sitePageLimit) }),
   site_set_theme: tool("调整网站明暗、主色或纸色。", {
     mode: z.enum(["light", "dark"]).optional(),
     primary: z

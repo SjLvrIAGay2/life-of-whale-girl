@@ -17,6 +17,12 @@ const reference = new Blob(
   { type: "image/webp" },
 );
 
+export class DrawingRequestError extends Error {
+  constructor(readonly status: number) {
+    super("绘图请求失败 (" + status + ")");
+  }
+}
+
 export async function drawImage(
   idea: string,
   style: string,
@@ -57,7 +63,7 @@ export async function drawImage(
   try {
     return await measured(revision?"drawing_revision":"drawing",drawingModel,now,async receipt=>{
     const res = env.WHALE_IMAGE_TRANSPORT ? await env.WHALE_IMAGE_TRANSPORT.fetch(request) : await fetch(request);
-    if (!res.ok) throw Error("绘图服务暂不可用 (" + res.status + ")");
+    if (!res.ok) throw new DrawingRequestError(res.status);
     const result = await res.json<{ data?: { b64_json?: string }[];usage?:Meter }>();
     receipt(result.usage);
     const encoded = result.data?.[0]?.b64_json;

@@ -4,7 +4,8 @@ import { batch, one, stmt, transaction } from "../../db/connection";
 import { hearQQVoice, isQQVoice, type QQAudio } from "../qq-voice";
 import { identityFor, messageReceiptWrites } from "../conversation";
 import { imageWrites, isQQImage, maxImages, qqImages } from "../chat-images";
-import { qqPreferences, setContactPreferences } from "../contact-preferences";
+import { ZodError } from "zod";
+import { ContactPreferenceError, qqPreferences, setContactPreferences } from "../contact-preferences";
 import { correctConversation, withdrawMessage } from "../memory-control";
 import { pairFriend } from "./pairing";
 import { deliverQQ } from "./delivery";
@@ -85,8 +86,6 @@ export async function acceptQQ(x: any) {
         const receivedAt = Date.now();
         const receipts=await messageReceiptWrites("qq:"+id,body);
         const sent=typeof x.d.timestamp==="string" ? Date.parse(x.d.timestamp) : NaN;
-        if (Number.isFinite(sent))
-          receipts.push(stmt("UPDATE life_events SET detail=? WHERE id=? AND detail='' AND at=?",String(sent),"mail/qq:"+id,receivedAt));
         if (typeof author.username==="string" && author.username.trim())
           receipts.push(stmt("INSERT INTO channel_state VALUES(?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value","name/"+peer,author.username.trim().slice(0,40)));
         if (voice) {
@@ -107,7 +106,20 @@ export async function acceptQQ(x: any) {
                 (q.qq_index=? OR q.id IN (?, 'qq:'||?)))`,receivedAt,"qq:"+id,peer,quotedRef,quotedRef,quotedRef).run();
             if (blocked.changes) return {changes:0};
           }
-          if (added.changes) await batch([...imageWrites("qq:"+id,current),...imageWrites("qq:"+id,quoted,true),...receipts]);
+          if (!added.changes) return added;
+          await batch([...imageWrites("qq:"+id,current),...imageWrites("qq:"+id,quoted,true),...receipts]);
+          const preference=!voice && qqPreferences(body);
+          if (preference) {
+            try {
+              await setContactPreferences(await identityFor(peer),preference);
+            } catch (error) {
+              if (!(error instanceof ZodError || error instanceof ContactPreferenceError)) throw error;
+              const message=error instanceof ZodError ? "时间或日期无效，请检查后再试。" : error.message;
+              await stmt("UPDATE messages SET handled_at=?,reviewed=1 WHERE id=?",receivedAt,"qq:"+id).run();
+              await stmt("INSERT INTO messages(id,peer,made,side,body,reply_to,batch_id) VALUES(?,?,?,'out',?,?,?)",
+                "preference-"+id,peer,receivedAt,message,"qq:"+id,"preference-"+id).run();
+            }
+          }
           return added;
         });
         if(added.changes && !voice && /^(?:QQ\s*)?(?:帮助|互动说明|使用说明)$/i.test(body.trim())) {
@@ -132,9 +144,6 @@ export async function acceptQQ(x: any) {
             return;
           }
         }
-        const preference=!voice && qqPreferences(body);
-        if(added.changes && preference)
-          await setContactPreferences(await identityFor(peer),preference).catch(()=>{});
         if (added.changes && env.WHALE_SELF_HOSTED !== "1")
           waitUntil(import("../life/tick").then(({tick})=>tick()).then(()=>deliverQQ()));
       }

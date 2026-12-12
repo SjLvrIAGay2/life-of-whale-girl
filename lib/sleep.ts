@@ -1,3 +1,4 @@
+import { roomCapacity } from "../config/furniture.ts";
 import { sleepErrors } from "../config/texts/errors.ts";
 import { texts } from "../config/texts.ts";
 import { numbers } from "../config/numbers";
@@ -133,7 +134,7 @@ export function isClockUpgrade(state: State) {
 }
 
 export async function upgradeSleep(state: State, now: number, visibility: SleepSession["visibility"], activityStart?:number) {
-  if (state.sleepVersion!==1 && !state.room.some(o=>o.kind==="alarm") && state.room.length<18) {
+  if (state.sleepVersion!==1 && !state.room.some(o=>o.kind==="alarm") && state.room.length<roomCapacity) {
     const {x,y}=furniture.alarm;
     state.room.push({id:"alarm",kind:"alarm",x,y});
   }

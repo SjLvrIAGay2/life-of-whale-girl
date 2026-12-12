@@ -1,3 +1,4 @@
+import { roomCapacity } from "../../config/furniture.ts";
 import { furniture, type ObjectKind } from "../../content/initial";
 import { setAlarm } from "../sleep";
 import { record } from "../activities";
@@ -245,7 +246,8 @@ function layoutAction(t: Acting, p: Physical, o: Option, a: Record<string, any>)
     cabin.touch(item);
     const after = new Physical(cabin, t.state);
     if (!after.free(t.state.storagePoint!)) throw Error("落点占用了收纳处的站立空间");
-    if (cabin.scene().length > 18 && cabin.scene().length > before) throw Error("房内最多摆放 18 件家具");
+    const size = cabin.scene().length;
+    if (size > roomCapacity && size > before) throw Error(`房内最多摆放 ${roomCapacity} 件家具`);
     if (!after.free(p.foot)) throw Error("目标落点会挡住当前站位");
     if (o.entry === "move_furniture") {
       const dest = after.approach(item);
@@ -335,13 +337,6 @@ export async function runScene(t: Acting, p: Physical, o: Option, parsed: Record
     business.args = { operation: operations[name], ...a };
   } else {
     if (name === "rest" || name === "rest_for_event" || name === "try_sleep") p.bed();
-    if (business.name === "rest" || business.name === "wait") {
-      if (
-        (a.minutes !== undefined && a.until !== undefined) ||
-        (!a.event && a.minutes === undefined && a.until === undefined)
-      )
-        throw Error("请选择时长或结束时刻之一");
-    }
     if (business.name === "edit_work") business.args.op = operations[name];
     if (business.name === "game") business.args = { ...a, op: operations[name], game: d.game ?? a.game };
     if (business.name === "send_qq") business.args.text ??= "";

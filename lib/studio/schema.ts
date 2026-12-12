@@ -1,3 +1,4 @@
+import { sitePageLimit } from "../../config/site.ts";
 import { studioErrors } from "../../config/texts/errors.ts";
 import { z } from "zod";
 import { blockCatalog, programGuide, type Block, type Part, type Program, type Site } from "../../content/site";
@@ -65,13 +66,13 @@ const theme = z
 const schema = z
   .object({
     theme,
-    nav: z.array(key).max(18),
+    nav: z.array(key).max(sitePageLimit),
     pages: z
       .array(
         z.object({ slug: key, title: z.string().min(1).max(60), blocks: z.array(block).max(40) }).strict(),
       )
       .min(1)
-      .max(18),
+      .max(sitePageLimit),
     components: z.record(key, componentSchema),
   })
   .strict();
@@ -198,7 +199,7 @@ export const studioSchema = z
     before: key.optional(),
     title: z.string().min(1).max(60).optional(),
     theme: theme.partial().optional(),
-    nav: z.array(key).max(18).optional(),
+    nav: z.array(key).max(sitePageLimit).optional(),
     desktop: layout.optional(),
     mobile: layout.optional(),
     page: key.optional(),

@@ -5,7 +5,7 @@ import { texts } from "../../config/texts";
 import { all, one, query, transaction } from "../../db/connection";
 import { currentOverrides } from "../../db/resident";
 import { memory, type Memory } from "../../db/memories";
-import { dayOf } from "../../content/initial";
+import { dayOf, residentId, type State } from "../../content/initial";
 import { think } from "../model";
 import { associated, associationRefs, cueKey } from "./cues";
 import { combineRefs, fence, type SourceRefs } from "./context";
@@ -13,7 +13,6 @@ import { recall, recallScopes } from "./memory-recall";
 import { log, type Acting, type Note } from "./awake";
 import { nextBell } from "../sleep";
 import { wakeLetter } from "./life-events";
-import type { State } from "../../content/initial";
 
 export async function perceptionHint(t:Acting,note:Note,previousScope:string) {
   if (!note.perception || !note.refs) return;
@@ -42,7 +41,7 @@ const instruction=`你在睡眠中整理自己的经历。这次材料和往事�
 返回 {"relations":[{"kind":"association 或 progress","cues":["本次原文中的必需线索"],"target":"旧记忆编号","evidence":[{"id":"本次片段编号","quote":"逐字原句"},{"id":"目标记忆编号","quote":"旧事原句"}]}]}。
 只选有方向的联系，偶然同时出现不能证明偏好。没有依据返回空数组。`;
 type Job={id:string;session_id:string;scope:string;progress:number;revision:number};
-type Material={id:string;source:string;version:number;text:string;refs:SourceRefs;kind:string;at:number};
+type Material={id:string;source:string;version:number;text:string;refs:SourceRefs;kind:string;at:number;confirmed?:string|null;outgoing?:boolean};
 type Proposal={kind?:unknown;cues?:unknown;target?:unknown;evidence?:unknown};
 type Evidence={id?:unknown;quote?:unknown};
 const live=new Map<string,AbortController>();
@@ -63,7 +62,7 @@ export function cancelSleepReview(sleep:string|undefined) {
   if (sleep) live.get(sleep)?.abort();
 }
 async function sleeper(now:number) {
-  const row=await one<{state:string}>("SELECT state FROM resident WHERE id='whale' FOR UPDATE");
+  const row=await one<{state:string}>("SELECT state FROM resident WHERE id=? FOR UPDATE",residentId);
   if (!row) return;
   const state:State=JSON.parse(row.state);
   if (state.mode!=="asleep" || !state.sleepId || Math.min(state.wakeAt,nextBell(state))<=now ||
@@ -85,7 +84,13 @@ async function support(job:Job,proposal:Proposal,inputs:Material[],targets:Mater
   const old=citations.find(c=>c.item===target);
   if (!old) return false;
   const cues=[...new Set(proposal.cues.map(cueKey))].sort();
-  const current=citations.filter(c=>c.item!==target && c.item.source!==target.source && cues.every(k=>cueKey(c.quote).includes(k)));
+  const previousIds=businessIds(old.quote+" "+target.id);
+  const current=citations.filter(c=>{
+    if (c.item===target || c.item.source===target.source || !cues.every(k=>cueKey(c.quote).includes(k))) return false;
+    if (proposal.kind!=="progress") return true;
+    const ref=c.item.confirmed;
+    return !!ref && c.item.at>=target.at && previousIds.includes(ref) && businessIds(c.quote).includes(ref);
+  });
   if (!current.length) return false;
   const targetTerms=old.quote.match(/[\p{Script=Han}]{2,}|[A-Za-z][\w/-]{2,}/gu)??[];
   const sharesTarget=(quote:string)=>quote.includes(target.id)||targetTerms.some(term=>
@@ -94,9 +99,8 @@ async function support(job:Job,proposal:Proposal,inputs:Material[],targets:Mater
     VALUES(?,?,?,?,?) ON CONFLICT(scope,kind,cue_keys,target_memory_id) DO UPDATE SET target_version=excluded.target_version RETURNING id`,
     job.scope,proposal.kind,cues,target.id,target.version);
   for (const c of current) {
-    const object=businessIds(c.quote).find(id=>businessIds(old.quote+" "+target.id).includes(id));
-    const confirmed=proposal.kind==="progress" && !!object && c.item.source.startsWith("event:") &&
-      /已完成|已确认送达/.test(c.quote);
+    const confirmed=proposal.kind==="progress";
+    const object=confirmed ? c.item.confirmed : businessIds(c.quote).find(id=>previousIds.includes(id));
     const prefix=c.item.text.slice(0,c.offset).split(/[。！？\n]/u).at(-1)??"";
     const stated=c.item.kind==="open_letter"?explicitClue(prefix+c.quote,cues):undefined;
     const direct=confirmed || (stated===true && sharesTarget(c.quote));
@@ -108,7 +112,7 @@ async function support(job:Job,proposal:Proposal,inputs:Material[],targets:Mater
       const refs=[target.source,c.item.source];
       const key=createHash("sha256").update(JSON.stringify([job.scope,refs,target.version,c.item.version])).digest("hex");
       await memory({id:"progress/"+key,scope:job.scope,kind:"episode",category:"progress",source:target.source,
-        body:object+" · "+dayOf(target.at)+" "+(target.kind==="conversation"?"好友原话":"先前记录")+"："+old.quote+
+        body:object+" · "+dayOf(target.at)+" "+(target.kind==="conversation"?(target.outgoing?"自己发出的消息":"好友原话"):"先前记录")+"："+old.quote+
           "\n"+dayOf(c.item.at)+" 已确认的回执："+c.quote,evidence:JSON.stringify(refs),
         details:JSON.stringify({object,from:target.at,until:c.item.at})},c.item.at).write.run();
     }
@@ -153,11 +157,14 @@ export async function reviewSleeping(clock:()=>number=Date.now) {
       const observedSource=data.memory?.source;
       const source=data.name==="open_letter"?"message:"+observedSource:
         (observedSource && refs["event:"+observedSource]?"event:"+observedSource:"log:life/"+job.session_id+"/"+seq);
-      const s=await one<{version:number}>("SELECT version FROM sources WHERE id=? AND status='active' AND scope_allows(?,scope)",source,job.scope);
-      if (s) inputs.push({id:"part/"+row.part_no,source,version:s.version,at:row.at,text:(data.perceivedText??data.text).slice(0,1600),kind:data.name??kind,refs:{...refs,[source]:s.version}});
+      const s=await one<{version:number;confirmed:string|null}>(`SELECT s.version,e.ref AS confirmed
+        FROM sources s LEFT JOIN life_events e ON s.id='event:'||e.id AND s.scope=e.scope
+          AND ((e.kind='delivery' AND e.detail='sent') OR (e.kind='drawing' AND e.detail='done'))
+        WHERE s.id=? AND s.status='active' AND scope_allows(?,s.scope)`,source,job.scope);
+      if (s) inputs.push({id:"part/"+row.part_no,source,version:s.version,confirmed:s.confirmed,at:row.at,text:(data.perceivedText??data.text).slice(0,1600),kind:data.name??kind,refs:{...refs,[source]:s.version}});
     }
     const scopes=await recallScopes(["public",job.scope]);
-    const memories=inputs.length?await recall(scopes,inputs.map(x=>x.text).join(" ").slice(0,700),clock(),[],false,"",12):[];
+    const memories=inputs.length?await recall(scopes,inputs.map(x=>x.text).join(" ").slice(0,700),clock(),[],false,""):[];
     const ids=[...new Set(inputs.flatMap(x=>businessIds(x.text)))].slice(0,8);
     const related=ids.length?await all<Memory>(`SELECT m.* FROM available_memories m WHERE m.scope=ANY(?::text[])
       AND (m.expires IS NULL OR m.expires>?) AND (m.id=ANY(?::text[]) OR m.source=ANY(?::text[]) OR EXISTS(
@@ -166,7 +173,7 @@ export async function reviewSleeping(clock:()=>number=Date.now) {
     const targets:Material[]=[...new Map([...related,...memories].map(m=>[m.id,m])).values()]
       .filter(m=>!["profile","habit_sample","source_quote","dream","reflection"].includes(m.kind) && m.category!=="progress" &&
         !inputs.some(x=>x.source==="memory:"+m.id || (m.source && (x.source===m.source || x.source.endsWith(":"+m.source)))))
-      .slice(0,8).map(m=>({id:m.id,source:"memory:"+m.id,text:m.body.slice(0,600),kind:m.kind,at:m.made,version:m.content_version!,refs:{["memory:"+m.id]:m.content_version!}}));
+      .slice(0,8).map(m=>({id:m.id,source:"memory:"+m.id,text:m.body.slice(0,600),kind:m.kind,outgoing:m.time_basis==="action" || m.id.startsWith("chat-out-"),at:m.made,version:m.content_version!,refs:{["memory:"+m.id]:m.content_version!}}));
     const refs=combineRefs([...inputs,...targets].map(m=>m.refs));
     let proposals:Proposal[]=[];
     const data={fragments:inputs.map(({id,text})=>({id,text})),memories:targets.map(({id,text})=>({id,text}))};

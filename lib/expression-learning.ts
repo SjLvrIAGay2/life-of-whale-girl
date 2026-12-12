@@ -173,7 +173,7 @@ export async function chatExpressionGuide(
   const followUp = /^(?:[嗯哦啊唉哈好对是呀呢啦嘛]+|继续|然后呢?|后来呢?|还有呢|真的吗|怎么说|那怎么办|[这那](?:个|句|件事|样)呢?)$/u;
   const useHistory = !latest.trim() || followUp.test(normalize(cue));
   const preceding = useHistory ? sceneText(context) : "";
-  const hits = await semanticHits(["self",scope],useHistory ? context : latest,[],"style").catch(()=>[]);
+  const hits = await semanticHits(["self",scope],useHistory ? context : latest,[],"style");
   const scores = new Map(hits.map(hit=>[hit.memory.id,hit.score]));
   const ranked:{guide:Guide; score:number}[] = [];
   for (const row of rows) {

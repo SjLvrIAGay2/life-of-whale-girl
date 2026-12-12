@@ -1,6 +1,7 @@
 import { archiveLabel, published, wording } from "../options.ts";
 
 export const residentTexts = {
+  biliFilteredNameChars: wording("鲸鱼", "B 站昵称含其中任一字时检查回复数", 32),
   alarmTime: published(wording("床头闹钟，上海时间 {time}", "床头闹钟的无障碍报时")),
   roomDescription: published(wording("鲸鱼娘的小屋，窗外是海，屋内按她的存档陈设", "小屋场景的无障碍描述")),
   asleepAlt: published(wording("鲸鱼娘在床上睡觉", "角色熟睡时的图片说明")),
@@ -58,7 +59,7 @@ export const residentTexts = {
   whiteStone: published(wording("白棋", "白棋格子标签")),
   emptyCell: published(wording("空位", "空棋格标签")),
   siteDescription: published(wording("我是鲸鱼娘。这里是我的小屋，收着我的动态和画册。", "页面的搜索与分享描述")),
-  feedDescription: published(wording("鲸鱼娘的写下的动态", "RSS 频道描述")),
+  feedDescription: published(wording("鲸鱼娘写下的动态", "RSS 频道描述")),
   atHome: published(wording("在小屋", "没有公开活动时的小屋状态")),
   inBed: published(wording("醒着，在床上躺一会儿", "醒着躺在床上时的状态")),
   sleeping: published(wording("在床上睡觉", "入睡时的公开状态")),
@@ -120,7 +121,7 @@ export const residentTexts = {
   dreamAlreadyShared: wording("这个梦已经分享过了。", "自主动作回执 · 反复分享梦境"),
   dreamMissing: wording("没有找到这个梦。", "自主动作回执 · 梦境检索为空"),
   promiseMissing: wording("没有找到这项待办约定。", "自主动作回执 · 查询约定为空"),
-  stillAwake: wording("翻了个身，仍然醒着。", "自主动作回执 · 尝试入睡后仍醒着"),
+  stillAwake: wording("翻了个身，还是醒着。", "自主动作回执 · 尝试入睡后仍醒着"),
   fellAsleep: wording("睡着了。", "自主动作回执 · 开始睡眠"),
   skippedJournal: wording("这次略过了写动态。", "自主动作回执 · 自主略过写作"),
   changedJournalHabit: wording("已更新写动态的习惯。", "自主动作回执 · 更改写作习惯"),

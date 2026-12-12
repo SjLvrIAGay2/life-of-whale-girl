@@ -1,5 +1,7 @@
 import type { Site } from "../content/site";
 
+export const sitePageLimit = 18;
+
 export const defaultSite: Site = {
   theme: { mode: "light", primary: "#486556", paper: "#f8f5ee" },
   nav: ["home", "days", "gallery", "journal"],

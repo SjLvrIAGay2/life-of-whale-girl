@@ -13,7 +13,7 @@ export async function GET(
       headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff" },
     });
   const pic = await one<{ svg: string; png: Uint8Array | number[] | null; scope: string }>(
-    "SELECT svg,png,scope FROM drawings WHERE id=?",
+    "SELECT svg,png,scope FROM visible_drawings WHERE id=?",
     id,
   );
   if (!pic || (pic.scope !== "public" && !operator(req)))
@@ -25,7 +25,7 @@ export async function GET(
         "default-src 'none'; style-src 'none'; sandbox",
       "X-Content-Type-Options": "nosniff",
       "Cache-Control":
-        pic.scope === "public" ? "public, max-age=86400" : "private, no-store",
+        pic.scope === "public" ? "no-cache" : "private, no-store",
     },
   });
 }

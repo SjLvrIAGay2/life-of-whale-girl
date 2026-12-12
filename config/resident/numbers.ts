@@ -1,6 +1,17 @@
 import { published, quantity } from "../options.ts";
 
 export const residentNumbers = {
+  passageChars: quantity(720, 80, 1600, "一段阅读最多包含的字数"),
+  readingCharsPerSecond: quantity(5, 1, 30, "每秒阅读字数"),
+  minimumReadingSeconds: quantity(4, 1, 60, "阅读一段的最短秒数"),
+  eventReviewMinutes: quantity(60, 1, 1440, "没有另定截止时间时等待事件的分钟数"),
+  progressHistoryDays: quantity(7, 1, 90, "醒来时回看进度的天数"),
+  promiseLookaheadHours: quantity(24, 1, 168, "醒来时提前多久提示约定（小时）"),
+  promiseRepeatHours: quantity(48, 1, 720, "醒后重复提示同一约定的间隔（小时）"),
+  sleepAttemptMinutes: quantity(3, 1, 60, "尝试入睡后等待身体反应的分钟数"),
+  sleepAttemptPressure: quantity(0.55, 0, 1, "主动入睡所需的困意", false),
+  dozeMinutes: quantity(4, 1, 60, "困倦时休息多久后打盹（分钟）"),
+  dozePressure: quantity(1.2, 0.5, 2.5, "休息时可能打盹的困意", false),
   restMinutes: quantity(5, 1, 720, "省略时长时休息几分钟"),
   idleMinutes: quantity(50, 1, 720, "普通动作后的默认等待分钟数"),
   interactiveMinutes: quantity(5, 1, 720, "连续交互结束后等待的分钟数"),
@@ -51,7 +62,7 @@ export const residentNumbers = {
   sleepLessonCount: quantity(16, 1, 32, "每批睡中整理可分别留下的心得数和表达习惯数"),
   sleepReviewTokens: quantity(8192, 512, 16384, "睡中整理个人经历或好友来信的输出 token 预算"),
   chatStyleCount: quantity(4, 1, 12, "聊天时最多参考几种与场景匹配的表达习惯"),
-  biliRepliesThreshold: quantity(150, 0, 2000, "B 站昵称含鲸或鱼时，回复数超过此门槛才保留"),
+  biliRepliesThreshold: quantity(150, 0, 2000, "B 站昵称命中过滤条件时，回复数超过此门槛才保留"),
   biliCommentCount: quantity(50, 1, 50, "B 站每次最多阅读的评论条数"),
   biliListCount: quantity(8, 1, 8, "B 站每次阅读推荐、搜索和账号列表的条数"),
   subtitleChars: quantity(3200, 160, 3400, "每次续读字幕的字符预算"),

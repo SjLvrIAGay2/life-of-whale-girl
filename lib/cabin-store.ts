@@ -1,3 +1,4 @@
+import { roomCapacity } from "../config/furniture.ts";
 import { cabinStoreErrors } from "../config/texts/errors.ts";
 import { all, stmt } from "../db/connection";
 
@@ -280,7 +281,7 @@ export async function arrangeFurniture(state: State, move: LegacyMove) {
   let item: Item;
   if (move.operation === "add") {
     if (!kind) throw Error(cabinStoreErrors.furnitureKind);
-    if (scene.length >= 18) throw Error(cabinStoreErrors.roomFull);
+    if (scene.length >= roomCapacity) throw Error(cabinStoreErrors.roomFull);
 
     item = cabin.addFurniture({
       id: "",

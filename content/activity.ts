@@ -26,7 +26,7 @@ export type Reading = {
 };
 export type Experience =
   | Reading
-  | { kind: "game"; save: string; game: Game; op: GameCommand["op"]; input?: string }
+  | { kind: "game"; save: string; game: Game; op: GameCommand["op"]; input?: string; moved?: boolean }
   | { kind: "draw"; description:string; title?:string; art?:string }
   | { kind: "rest"; description: string; rest?: {since:number;posture:"in_bed"|"up";minutes:number;timing:"chosen"|"default"} }
   | { kind: "sleep" | "room"; description: string };
@@ -80,7 +80,7 @@ export function experienceLabel(e: Experience, copy=texts.defaults) {
     if (e.op === "look") return g.kind === "gomoku" ? copy.lookGomoku : copy.lookPuzzle;
     if (e.op === "restart")
       return g.kind === "gomoku" ? copy.restartGomoku : formatText(copy.restartPuzzle, {level:g.level});
-    if (e.op === "move" && g.kind === "sokoban" && /推不动|是墙/.test(g.feedback))
+    if (e.op === "move" && g.kind === "sokoban" && e.moved === false)
       return formatText(copy.stuckPuzzle, {level:g.level});
     if (g.result) return g.kind === "gomoku" ? copy.finishGomoku : formatText(copy.finishPuzzle, {level:g.level});
     if (g.paused) return g.kind === "gomoku" ? copy.pauseGomoku : formatText(copy.pausePuzzle, {level:g.level});

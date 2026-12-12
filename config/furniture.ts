@@ -1,3 +1,5 @@
+export const roomCapacity = 18;
+
 export const furniture = {
   bed: { name: "床", width: 39, x: 24, y: 84 },
   desk: { name: "书桌", width: 27, x: 76, y: 85 },

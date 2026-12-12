@@ -1,3 +1,5 @@
+import { storyboard } from "../../config/prompts/tasks";
+import { readingFailure } from "../../config/texts/reading";
 import { env } from "cloudflare:workers";
 import { all } from "../../db/connection";
 import { readWithDesk } from "../media-bridge";
@@ -6,7 +8,7 @@ import type { ReadRequest } from "../media/reading";
 import { think } from "../model";
 import { recordObjectReading } from "../activities";
 import { back, setScreen, showPage, stack, type Page } from "./app-pages";
-import { bookmarks, network, saveReading, startReading } from "./books";
+import { bookmarks, bookPosition, readingLevel, network, saveReading, startReading } from "./books";
 import type { Acting, Receipt } from "./awake";
 import type { EntryName } from "./mounted-tools";
 import type { Add, Option } from "./tool-options";
@@ -32,7 +34,7 @@ export async function readOnDevice(t: Acting, request: ReadRequest) {
   if (request.action === "frames" && result.frames?.length) {
     try {
       const seen = await think(
-        "只描述本次实际看清的分镜，返回 JSON 的 description。看不清时留空。",
+        storyboard,
         {},
         t.now,
         "activity",
@@ -111,7 +113,7 @@ export async function mediaOptions(t: Acting, add: Add, site: Site, p: Page, see
         read,
         { id: opaque(seed, "book", b.id) },
         ["after"],
-        b.title + " 第 " + b.position + " 段末 " + b.question,
+        b.title + " " + bookPosition(b.position) + " " + b.question,
         { book: b.id, id: b.material_id, part: b.video_part, title: b.title },
         String(b.position),
         { ...JSON.parse(b.evidence), ["book:" + b.id]: b.version },
@@ -228,12 +230,12 @@ export async function mediaAction(
     cursor: d.cursor,
   };
   if (action === "browse" && site === "bili" && !env.BILI_COOKIE)
-    return { text: "B 站账号需要登录（needs_login）。", query: true };
+    return { text: "B 站账号" + readingFailure("needs_login") + "。", query: true };
   // Personalized recommendations must use the resident credential, including in public and friend views.
   const r = await (t.mediaRead ? t.mediaRead(request) : readOnDevice(t, request));
   const items = r.items.slice(0, 8);
   const summary = [
-    r.status + " · " + r.level,
+    r.status === "ok" ? readingLevel(t, r.level) : readingFailure(r.status),
     r.coverage,
     ...items.map(
       (i) =>

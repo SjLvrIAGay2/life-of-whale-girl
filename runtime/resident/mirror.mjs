@@ -7,14 +7,28 @@ import { activityArchive } from "../../lib/activities";
 import { visibleWorkSteps } from "../../lib/works";
 import { healthRecord, reportFailure } from "./health.mjs";
 
+const publicHistory = `${visibleWorkSteps} s JOIN works w ON w.id=s.work WHERE w.scope='public'`;
+
+// A cursor catches inserts only. Compare the items behind the old cursors before appending to a public copy.
+function archiveVisibility(cursors) {
+  return one(`WITH items(kind,position,id,boundary) AS (
+    SELECT 'art',ordinal,id,?::bigint FROM visible_drawings WHERE scope='public'
+    UNION ALL SELECT 'step',s.position,s.id,?::bigint FROM ${publicHistory}
+  ), keys AS (
+    SELECT hashtextextended(json_build_array(kind,position,id)::text,0) AS key,position<=boundary AS prior FROM items
+  )
+  SELECT (bit_xor(key) FILTER (WHERE prior))::text AS previous,bit_xor(key)::text AS total FROM keys`,
+    cursors?.art??0,cursors?.history??0);
+}
+
 async function publicSnapshot(cursors) {
   const base=cursors??{posts:0,art:0,history:0};
   const {state}=await house();
   const pageSize=96;
   const [home,posts,art,history,series,archive]=await Promise.all([publicHome(),
     all("SELECT ordinal AS position,day,body,made,sources,evidence FROM daily_posts WHERE ordinal>? ORDER BY ordinal LIMIT ?",base.posts,pageSize+1),
-    all("SELECT ordinal AS position,id,made,title FROM drawings WHERE scope='public' AND ordinal>? ORDER BY ordinal LIMIT ?",base.art,pageSize+1),
-    all(`SELECT s.* FROM ${visibleWorkSteps} s JOIN works w ON w.id=s.work WHERE w.scope='public' AND w.state<>'hidden' AND s.position>? ORDER BY s.position LIMIT ?`,base.history,pageSize+1),
+    all("SELECT ordinal AS position,id,made,title FROM visible_drawings WHERE scope='public' AND ordinal>? ORDER BY ordinal LIMIT ?",base.art,pageSize+1),
+    all(`SELECT s.* FROM ${publicHistory} AND s.position>? ORDER BY s.position LIMIT ?`,base.history,pageSize+1),
     all("SELECT id,title FROM works WHERE scope='public' AND state<>'hidden' ORDER BY updated DESC"),
     activityArchive(state,base.activities??0,48),
   ]);
@@ -42,7 +56,7 @@ export function createMirror(site, mirrorPrivate, isClosed) {
     if (!r.ok) throw Error("Mirror HTTP " + r.status);
     return r.json();
   }
-  let mirrorBase=null,lastBeat=0,
+  let mirrorBase=null,mirroredVisibility=null,lastBeat=0,
     mirroring,
     dirty = false;
   return async function mirror(forceHeartbeat = false) {
@@ -56,7 +70,9 @@ export function createMirror(site, mirrorPrivate, isClosed) {
         const epoch=state.shareEpoch??"initial";
         if(mirrorBase && mirrorBase.epoch!==epoch) mirrorBase=null;
         if(mirrorBase?.revision===revision && Date.now()-lastBeat<60000) continue;
-        if(mirrorBase?.revision===revision) {
+        const visibility=await archiveVisibility(mirrorBase?.cursors);
+        if(mirrorBase && visibility.previous!==mirroredVisibility) mirrorBase=null;
+        if(mirrorBase?.revision===revision && visibility.total===mirroredVisibility) {
           const result=await sendMirror(JSON.stringify({heartbeat:mirrorBase}));
           if(result.reset) {mirrorBase=null;dirty=true;continue;}
           if(result.ok!==true) throw Error("Mirror heartbeat failed");
@@ -72,7 +88,7 @@ export function createMirror(site, mirrorPrivate, isClosed) {
           let response=await sendMirror(body);
           if(response.missing?.length) {
             for (const id of response.missing) {
-              const row = await one("SELECT svg,png FROM drawings WHERE scope='public' AND id=?",id);
+              const row = await one("SELECT svg,png FROM visible_drawings WHERE scope='public' AND id=?",id);
               if (!row) throw Error("Unknown public drawing");
               const drawing = row.png ? {id,png:Buffer.from(row.png).toString("base64")} : {id,svg:row.svg};
               await sendMirror(JSON.stringify({ drawing }));
@@ -86,7 +102,7 @@ export function createMirror(site, mirrorPrivate, isClosed) {
           if(response.ok!==true || (more && response.staged!==true)) throw Error("Public archive page was not accepted");
           base={revision:home.revision,cursors:home.cursors,epoch};
           if(more) continue;
-          mirrorBase=base;lastBeat=Date.now();
+          mirrorBase=base;mirroredVisibility=visibility.total;lastBeat=Date.now();
           await healthRecord("mirror",{status:"ok",revision:home.revision});
           break;
         } while(!isClosed());
