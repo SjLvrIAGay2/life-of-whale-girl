@@ -76,6 +76,20 @@ function storePassages(id: string, first: number, pages: Page[]) {
   return pages.map((p, i) => stmt("INSERT INTO life_passages VALUES(?,?,?,?)", id, first + i, p.body, p.duration));
 }
 export async function saveReading(t: Acting, request: ReadRequest, question: string, readNow?:{after?:string}, evidence:Record<string,number>={}): Promise<Receipt> {
+  if (request.id) {
+    const book = await one<{ id: string; title: string; position: number; version: number }>(`
+      SELECT b.id,b.title,b.position,s.version FROM life_bookmarks b
+      JOIN sources s ON s.id='book:'||b.id AND s.status='active'
+      WHERE b.scope=? AND b.site=? AND b.material_id=? AND b.video_part=? AND refs_current(b.evidence)
+        AND (?::text='' OR b.question=?)
+      ORDER BY b.position DESC,b.ordinal DESC LIMIT 1`, t.life.scope, request.source, request.id, request.page ?? 1, question, question);
+    if (book) {
+      if (readNow) return startReading(t, book.id, readNow.after);
+      const refs = { ["book:" + book.id]: book.version };
+      return { text: "已有《" + book.title + "》的书签 " + book.id + "，进度保留在第 " + book.position + " 段。",
+        candidates: [{ kind: "book", id: book.id, label: book.title, type: request.source, refs }], refs, query: true };
+    }
+  }
   const fetched = await fetchPassages(t, request);
   if (fetched.ended) return { text: "资料已到末尾，没有新的段落可以加入书签。", query: true };
   if (fetched.unavailable !== undefined) return { text: fetched.unavailable, status: "skipped", query: true };

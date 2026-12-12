@@ -48,7 +48,8 @@ function description(e: Event) {
   if (e.kind === "alarm") return hhmm(e.at) + " · 闹钟 " + e.ref + " 响了。";
   if (e.kind === "drawing")
     return (
-      "书桌 · 画稿任务 " + e.ref + " 在 " + hhmm(e.at) + (e.detail === "done" ? " 已完成。" : " 未完成。")
+      "书桌 · 画稿任务 " + e.ref + " 在 " + hhmm(e.at) + (e.detail === "done" ? " 已完成。"
+        : e.detail === "unavailable" ? " 未完成，画具暂时连不上。画稿要求还在，可以晚些再续画。" : " 未完成。")
     );
   if (e.kind === "delivery")
     return "投递回执 · " + e.ref + " 在 " + hhmm(e.at) + " " + (deliveryWords[e.detail] ?? e.detail) + "。";
@@ -194,8 +195,8 @@ export async function matchPause(p: Pause, now: number, state: State) {
     ref ?? "",
     "chat:" + (target?.ref ?? ""),
     p.start,
-    p.alarmDue ?? null,
-    p.alarmDue ?? null,
+    p.targetDue ?? p.alarmDue ?? null,
+    p.targetDue ?? p.alarmDue ?? null,
     "chat:" + (peer ?? ""),
     p.kind,
     p.eventAfter ?? 0,

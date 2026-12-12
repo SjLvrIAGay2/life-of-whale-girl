@@ -59,7 +59,7 @@ function tool<T extends z.ZodRawShape>(description: string, shape: T) {
   return { description, schema: z.strictObject(shape) };
 }
 export const entries = {
-  look: tool("观察、走动或导航。按现场选项选择一种操作，坐标单位为厘米。", {
+  look: tool("选择现场菜单中完整的一行。走动、观察和开屏用 step，翻页用 section，原信分享用 link。指定空地时另填厘米坐标。", {
     target: optId,
     place: id.optional(),
     forAction: optId,
@@ -75,8 +75,8 @@ export const entries = {
   wait: tool("等若干分钟或等到上海当地时刻。", duration),
   rest: tool("到床上或原地休息，选择时长或结束时刻。", duration),
   try_sleep: catalog.try_sleep,
-  wait_for_event: tool("等选定的事件，可另定截止时间和提前提醒的好友。", event),
-  rest_for_event: tool("休息到选定事件发生，可另定截止时间和提前提醒的好友。", event),
+  wait_for_event: tool("等选定的事件，默认一小时后回看，也可指定截止时间。", event),
+  rest_for_event: tool("休息到选定事件发生，默认一小时后回看，也可指定截止时间。", event),
   set_alarm: tool("设置伸手可及的这只闹钟。", { target: id, time: short }),
   pick_up: tool("将这件物品拿在手中。", { target: id }),
   put_down: tool("把手中的物品放到选定落点。", { target: id, to: id }),

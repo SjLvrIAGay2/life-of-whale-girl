@@ -10,6 +10,32 @@ import { savedFailure } from "../action-result";
 import { timeMemory } from "../telemetry";
 import { hour } from "./turn";
 
+function words(s: string) {
+  const t = s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+  return new Set(Array.from({ length: Math.min(170, Math.max(0, t.length - 1)) }, (_, i) => t.slice(i, i + 2)));
+}
+function similarTerms(a: Set<string>, b: Set<string>, ratio: number) {
+  return a.size > 5 && [...a].filter(k => b.has(k)).length / Math.max(a.size, b.size) > ratio;
+}
+export async function openingPromise(at: number) {
+  type Reminder = Pick<Memory,"id"|"scope"|"body"|"due"> & {content_version: number};
+  const [pending, shown] = await Promise.all([
+    all<Reminder>(`SELECT id,scope,body,due,content_version FROM available_memories
+      WHERE kind='promise' AND resolved=0 AND (due IS NULL OR due<=?)
+      ORDER BY due IS NULL,abs(due-?),made DESC,id`, at + 24 * hour, at),
+    all<{ id: string; scope: string; body: string; at: number }>(`
+      SELECT m.id,m.scope,m.body,max(l.at) at FROM life_log l
+      JOIN available_memories m ON m.id=coalesce(l.data->>'openingPromise',l.data#>>'{candidates,0,id}')
+      WHERE l.kind='sense' AND l.at BETWEEN ? AND ? AND m.kind='promise' AND
+        (l.data->>'openingPromise' IS NOT NULL OR l.data->>'text' LIKE '想起和%还有约定 %')
+        AND coalesce((l.data->'refs'->>('memory:'||m.id))::int,m.content_version)=m.content_version
+      GROUP BY m.id,m.scope,m.body`, at - 48 * hour, at),
+  ]);
+  return pending.find(m => !shown.some(s => s.scope === m.scope &&
+    !(m.due != null && s.at < m.due && m.due <= at) &&
+    (s.id === m.id || s.body === m.body || similarTerms(words(s.body), words(m.body), numbers.defaults.similarMemoryRatio))));
+}
+
 export function rankMemories(
   rows: Memory[],
   cue: string,
@@ -19,15 +45,6 @@ export function rankMemories(
   relevantOnly = false,
   n = numbers.defaults,
 ) {
-  const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
-  const words = (s: string) => {
-    const t = norm(s);
-    return new Set(
-      Array.from({ length: Math.min(170, Math.max(0, t.length - 1)) }, (_, i) =>
-        t.slice(i, i + 2),
-      ),
-    );
-  };
   const keys = words(cue);
   const score = (m: Memory) => {
     const age = Math.max(0, now - m.made) / hour;
@@ -36,7 +53,9 @@ export function rankMemories(
     for (const t of words(searchText)) if (keys.has(t)) overlap++;
     const semanticScore = Math.max(0, (semantic.get(m.id) ?? 0) - n.memorySimilarity) * n.semanticWeight;
     if (relevantOnly && !overlap && !semanticScore) return 0;
-    return (
+    const weight = m.kind === "event" && /^(等待|休息)回执 ·/.test(m.body) &&
+      !/等待|休息|等了|歇了|多久|几分钟/.test(cue) ? 0.1 : 1;
+    return weight * (
       Math.min(overlap, n.keywordLimit) * n.keywordWeight + semanticScore +
       n.recencyWeight / (1 + age / n.recencyHours) +
       (m.kind === "promise" && !m.resolved ? n.promiseWeight : 0) +
@@ -52,8 +71,7 @@ export function rankMemories(
   const chosen:Memory[]=[], fingerprints:Set<string>[]=[];
   for(const m of ranked) {
     const terms=words(m.body);
-    if(chosen.some((other,i)=>other.body===m.body || (other.kind===m.kind && terms.size>5 &&
-      [...terms].filter(k=>fingerprints[i].has(k)).length/Math.max(terms.size,fingerprints[i].size)>n.similarMemoryRatio))) continue;
+    if(chosen.some((other,i)=>other.body===m.body || (other.kind===m.kind && similarTerms(terms,fingerprints[i],n.similarMemoryRatio)))) continue;
     chosen.push(m);fingerprints.push(terms);
     if(chosen.length>=limit) break;
   }

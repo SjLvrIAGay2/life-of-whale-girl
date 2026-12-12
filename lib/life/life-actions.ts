@@ -7,12 +7,13 @@ import { activityPage, play, publicActivity, record } from "../activities";
 import { arrange } from "../cabin-furniture";
 import { prepareWorkEdit } from "../works";
 import { setAlarm } from "../sleep";
-import { queuePainting } from "./painting-queue";
+import { drawingStatus, queuePainting } from "./painting-queue";
 import { fragments } from "./context";
 import { recall, recallScopes } from "./memory-recall";
 import { catalog, available, type ToolName } from "./react-tools";
 import {
   drowsiness,
+  eventReviewInterval,
   local,
   minute,
   peerOf,
@@ -51,11 +52,20 @@ async function pause(
     await friend(a.interruptPeer);
   }
   if (!a.event && !a.minutes && !a.until && !a.interruptPeer) throw Error("休息或等待需要结束时间或事件条件");
+  let targetDue = a.event === "alarm" && a.ref ? t.state.alarms?.[a.ref] : undefined;
+  if (a.event === "promise") {
+    const reminder = await one<{ due: number }>(
+      "SELECT due FROM available_memories WHERE id=? AND kind='promise' AND resolved=0 AND due IS NOT NULL AND scope IN ('public',?)",
+      a.ref, t.life.scope,
+    );
+    if (!reminder) throw Error("这项约定没有可等待的提醒。可以自己着手做，或按时长休息。");
+    targetDue = reminder.due;
+  }
   const until = a.until
     ? dateAt(a.until)
     : a.minutes
       ? t.now + Math.ceil(a.minutes * minute)
-      : Number.MAX_SAFE_INTEGER;
+      : t.now + eventReviewInterval;
   if (until <= t.now) throw Error("休息或等待的结束时间已经过去");
   const p = (t.life.pause = {
     kind,
@@ -63,6 +73,7 @@ async function pause(
     start: t.now,
     until,
     target: a.event && a.ref ? { kind: a.event, ref: a.ref } : undefined,
+    targetDue,
     interruptPeer: a.interruptPeer,
     dozeAt: kind === "rest" && drowsiness(t.state, t.now) >= 1.2 ? t.now + 4 * minute : undefined,
   });
@@ -72,14 +83,10 @@ async function pause(
     nowAt(t, "bed");
     record(t, { kind: "rest", description: t.state.inBed?"躺着歇一会儿。":"在原处歇一会儿。" });
   }
-  return {
-    text:
-      ready !== undefined
-        ? "等待条件已经满足。"
-        : kind === "rest"
-          ? (t.state.inBed?"躺下休息。":"原地休息。")
-          : "已经登记等待条件。",
-  };
+  const reason = a.event && { promise: "约定提醒", drawing: "画稿回执", mail: "来信", delivery: "投递回执", alarm: "闹钟" }[a.event];
+  const action = kind === "rest" ? (t.state.inBed ? "躺下休息" : "原地休息") : "开始等待";
+  return { text: ready !== undefined ? "等待条件已经满足。" :
+    action + (reason ? "，等" + reason : "") + "，最晚 " + local(until) + " 回来看一眼。" };
 }
 async function openLetter(t: Acting, id: string, page: number): Promise<Receipt> {
   const m = await one<{
@@ -222,8 +229,8 @@ async function works(t: Acting, page: number): Promise<Receipt> {
       scope,
       offset,
     ),
-    all<{ id: string; state: string; art: string | null; work:string }>(
-      "SELECT id,state,art,work FROM art_jobs WHERE scope IN ('public',?) ORDER BY made DESC LIMIT 6 OFFSET ?",
+    all<{ id: string; state: string; art: string | null; work:string; detail:string }>(
+      "SELECT id,state,art,work,detail FROM art_jobs WHERE scope IN ('public',?) ORDER BY made DESC LIMIT 6 OFFSET ?",
       scope,
       offset,
     ),
@@ -240,7 +247,7 @@ async function works(t: Acting, page: number): Promise<Receipt> {
           (x) => "成稿 " + x.id + "《" + x.title + "》" + (peerOf(scope) ? "，可发给当前好友。" : "。"),
         ),
         ...work.map((x) => (x.kind === "drawing" ? "画作 " : "作品 ") + x.id + "《" + x.title + "》" + x.state + " " + x.next),
-        ...jobs.map((x) => "画稿任务 " + x.id + "：" + x.state + (x.art ? "，成稿 " + x.art : "")),
+        ...jobs.map((x) => "画稿任务 " + x.id + "：" + drawingStatus(x.state,x.detail) + (x.art ? "，成稿 " + x.art : "")),
       ].join("\n") || "书桌上还没有作品。",
     query: true,
   };
@@ -263,14 +270,14 @@ export async function checkReceipt(t: Acting, id: string,kind?:"delivery"|"drawi
       query: true,
     };
   if (kind==="delivery") throw Error("当前视图找不到这条投递");
-  const j = await one<{ state: string; art: string | null }>(
-    "SELECT state,art FROM art_jobs WHERE id=? AND (scope IN ('public',?) OR ?='self')",
+  const j = await one<{ state: string; art: string | null; detail:string }>(
+    "SELECT state,art,detail FROM art_jobs WHERE id=? AND (scope IN ('public',?) OR ?='self')",
     id,
     scope,
     scope,
   );
   if (!j) throw Error("当前视图找不到这个编号");
-  return { candidates:j.art?[{kind:"art",id:j.art,label:"完成的画稿"}]:[],text: "画稿 " + id + "：" + j.state + (j.art ? "，成稿 " + j.art : "") + "。", query: true };
+  return { candidates:j.art?[{kind:"art",id:j.art,label:"完成的画稿"}]:[],text: "画稿 " + id + "：" + drawingStatus(j.state,j.detail) + (j.art ? "，成稿 " + j.art : ""), query: true };
 }
 type Handlers = {
   [K in ToolName]: (t: Acting, args: z.infer<(typeof catalog)[K]["schema"]>) => Promise<Receipt>;
@@ -468,11 +475,12 @@ const handlers: Handlers = {
   async draw(t, a) {
       const job = await queuePainting(t, t.life.scope, a.idea, a.style ?? "", a.work, a.baseArt);
     const candidates:Candidate[]=[{kind:"work",id:job.workId,label:a.idea},{kind:"drawing",id:job.id,label:a.idea,work:job.workId}];
-    if (job.existing) return { candidates,text: "这件作品已有画稿 " + job.id + " 在队列里。", ref: job.id, query: true };
-    if (t.life.scope === "public") record(t, { kind: "draw", description: "正在画画。" }, undefined, job.id);
+    const notice = job.waiting ? "画具暂时连不上，已留好画稿要求，小屋会稍后重试。可以先做别的事。" : "";
+    if (job.existing) return { candidates,text: "这件作品已有画稿 " + job.id + " 在队列里。" + notice, ref: job.id, query: true };
+    if (t.life.scope === "public") record(t, { kind: "draw", description: job.waiting ? "留好了画稿要求，等画具恢复。" : "画稿已排队。" }, undefined, job.id);
     return {
       candidates,
-      text: "画稿 " + job.id + " 已排队，作品编号 " + job.workId + "。",
+      text: "画稿 " + job.id + " 已排队，作品编号 " + job.workId + "。" + notice,
       ref: job.id,
       status: "queued",
       memory: { kind: "event", source: job.id },

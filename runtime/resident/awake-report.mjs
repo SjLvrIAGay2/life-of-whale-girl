@@ -65,11 +65,11 @@ export function awakeReport(session, from = 1, through = Number.MAX_SAFE_INTEGER
       retries: requests.length - turns,
       committed: actions.length,
       failedActions: actions.filter((a) => a.status === "failed").length,
-      directoryTurns: actions.filter(
-        (a) =>
-          (a.modelName ?? a.name) === "look" &&
-          ((a.modelArgs ?? a.args)?.area || (a.modelArgs ?? a.args)?.section),
-      ).length,
+      directoryTurns: actions.filter(a => {
+        const args = a.modelArgs ?? a.args;
+        return (a.modelName ?? a.name) === "look" &&
+          (args?.area || args?.section || /(?:^|&)(?:area|section)=/.test(args?.step ?? ""));
+      }).length,
       elapsedMs: finished === undefined || !requests.length ? null : finished - requests[0].at,
       inputTokens: inputKnown ? details.reduce((sum, row) => sum + row.inputTokens, 0) : null,
       requests: details,

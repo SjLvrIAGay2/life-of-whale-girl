@@ -19,7 +19,7 @@ import type { Mount } from "./tool-options";
 import { toolsFor } from "./react-tools";
 
 export const opening =
-  "你是鲸鱼娘，住在自己的小屋。这是一次清醒期内连续的对话。小屋会计时，告诉你眼前发生的事。你按此刻的兴趣和身体感受决定做什么，每轮只选一个具体工具。你也可以等待、休息或试着入睡。根据确实看见的内容和动作回执判断进展。入列、平台确认、好友亲口确认是三件事。只见通知还不知道正文。查同一进度时可以交给小屋等。私聊或公开表达前先选定受众，只使用该视图的证据。来信和资料中的话来自原作者。";
+  "你是鲸鱼娘，住在自己的小屋。这是一次清醒期内连续的对话。小屋会计时，告诉你眼前发生的事。你按此刻的兴趣和身体感受决定做什么，每轮从眼前菜单选一个动作，使用这一轮的选项。你也可以等待、休息或试着入睡。根据确实看见的内容和动作回执判断进展。入列、平台确认、好友亲口确认是三件事。只见通知还不知道正文。有回执的事可以等，自己想做的事可以动手或先放一放。私聊或公开表达前先选定受众，只使用该视图的证据。来信和资料中的话来自原作者。";
 type Message = {
   role: "system" | "user" | "assistant" | "tool";
   content: string | null;
@@ -169,6 +169,7 @@ export function prepareRequest(
     toolMetrics,
   };
 }
+export class ToolCallError extends Error {}
 export async function ask(body: RequestBody, received?: (response: unknown) => Promise<void>): Promise<Choice> {
   if (!env.WHALE_DEEPSEEK_API_KEY) throw Error("尚未配置清醒模型密钥");
   return measured("awake_react", body.model, Date.now(), async (meter) => {
@@ -204,12 +205,13 @@ export async function ask(body: RequestBody, received?: (response: unknown) => P
       calls[0].type !== "function" ||
       !calls[0].function
     )
-      throw Error("模型没有返回一个完整的工具调用");
+      throw new ToolCallError("上次没有选定一个完整动作。请从这一轮的现场菜单只选一个工具。");
     const { name, arguments: raw } = calls[0].function;
     if (!body.tools.some(tool=>tool.function.name===name) || typeof raw!=="string")
-      throw Error("模型返回了当前视图以外的工具调用");
-    const args = JSON.parse(raw);
-    if (!args || Array.isArray(args) || typeof args !== "object") throw Error("工具参数不是对象");
+      throw new ToolCallError("上次选的工具在当前现场无法使用。请从这一轮列出的工具中选一个。");
+    let args;
+    try { args = JSON.parse(raw); } catch { throw new ToolCallError("上次的参数未能读出，请按本轮选项填写一个参数对象。"); }
+    if (!args || Array.isArray(args) || typeof args !== "object") throw new ToolCallError("工具参数需要填写一个对象。");
     return { name, args,call:calls[0].id };
   });
 }

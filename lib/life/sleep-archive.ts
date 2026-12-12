@@ -6,6 +6,27 @@ import { record } from "../activities";
 import { beginSleep } from "../sleep";
 import { accrue, local, log, type Acting, type ActionLog, type LogRow, type Note } from "./awake";
 
+export async function lastProgress(at: number): Promise<Note | undefined> {
+  const row = await one<{ at: number; summary: string; refs: string }>(`
+    SELECT l.at, CASE l.data->>'name'
+      WHEN 'site_publish' THEN '网站改动已经发布。'
+      WHEN 'post' THEN '已写下当天的公开动态。'
+      ELSE left(split_part(l.data->>'text',chr(10),1),160) END summary,
+      coalesce(l.data->'refs','{}') || jsonb_build_object(s.id,s.version) AS refs
+    FROM life_log l JOIN life_sessions e ON e.id=l.session
+    JOIN sources s ON s.id='log:life/'||l.session||'/'||l.seq AND s.status='active'
+    WHERE e.ended BETWEEN ? AND ? AND l.scope IN ('self','public')
+      AND s.scope IN ('self','public') AND l.data->'redacted' IS NULL AND refs_current(coalesce(l.data->'refs','{}'))
+      AND coalesce(l.data->>'status','done')='done' AND (
+        (l.kind='turn' AND l.data->>'name' IN ('site_publish','post','edit_work','resolve_promise')
+          AND coalesce((l.data->>'query')::boolean,false)=false)
+        OR (l.kind='sense' AND (
+          (l.data#>>'{memory,kind}'='observation' AND l.data->>'text' LIKE '阅读回执 · %读完《%')
+          OR l.data->>'text' LIKE '书桌 · 画稿任务 % 已完成。')))
+    ORDER BY l.at DESC,l.seq DESC LIMIT 1`, at - 7 * 86400000, at);
+  if (row) return { text: local(row.at) + " 留下的进度 · " + row.summary, refs: JSON.parse(row.refs) };
+}
+
 export async function seal(
   t: Acting,
   reason: "overwork" | "sleep" | "dozed",

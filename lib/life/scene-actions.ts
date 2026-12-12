@@ -73,7 +73,8 @@ function navigate(t: Acting, p: Physical, o: Option, a: Record<string, any>): Re
         ...(["theme", "versions"].includes(a.section) ? previous : {}),
         kind: a.section,
       });
-    life.area = app ? (appKind(app) === "website" ? "site" : appKind(app)) : d.type;
+    life.area = app ? (appKind(app) === "website" ? "site" : appKind(app))
+      : d.type === "computer" && life.area === "site" ? "site" : d.type;
     life.section = a.section;
     if (app && appKind(app) === "browser")
       return publicHome().then((home) => ({
@@ -137,7 +138,7 @@ function navigate(t: Acting, p: Physical, o: Option, a: Record<string, any>): Re
         };
     }
     return {
-      text: "查看 " + a.area + (a.section ? " / " + a.section : "") + "。根据眼前的物件选择下一步。",
+      text: "已查看 " + o.label + "，现场菜单列出了此处可做的动作。",
       query: true,
     };
   }
@@ -348,7 +349,6 @@ export async function runScene(t: Acting, p: Physical, o: Option, parsed: Record
       name === "check_art_job" || name === "check_delivery"
         ? await checkReceipt(t, a.id, name === "check_art_job" ? "drawing" : "delivery")
         : await act(t, business);
-    if (d.alarmDue && t.life.pause) t.life.pause.alarmDue = d.alarmDue;
     if (name === "open_letter") {
       openScreen(t.state, p.cabin.get(d.device), p.cabin.get(d.app));
       const excerpt = result.perceivedText ?? "";

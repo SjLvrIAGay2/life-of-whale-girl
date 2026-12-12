@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import type { Statement } from "../../db/connection";
 import { createHash } from "node:crypto";
 import { initialSelf, residentId, type State } from "../../content/initial";
-import { all, one, stmt, transaction, query } from "../../db/connection";
+import { one, stmt, transaction, query } from "../../db/connection";
 import { commit, house, tickLock, unlock } from "../../db/resident";
 import { currentSetting } from "../../db/settings";
 import { actionProblem } from "../diagnostics";
@@ -12,6 +12,7 @@ import {
   accrue,
   canSee,
   drowsiness,
+  eventReviewInterval,
   history,
   hhmm,
   local,
@@ -22,6 +23,7 @@ import {
   type Awake,
   type Evidence,
   type Note,
+  type Pause,
   type Receipt,
 } from "./awake";
 import {
@@ -42,10 +44,11 @@ import { resolveChoice } from "./tool-options";
 import { stack, pageVersion, restorePages } from "./app-pages";
 import { finishReading } from "./books";
 import { beginAttempt, combineRefs, fence, frame } from "./context";
-import { ask, opening, prepareRequest, windowPolicy } from "./react-model";
+import { ask, opening, prepareRequest, ToolCallError, windowPolicy } from "./react-model";
 import { cancelSleepReview, perceptionHint } from "./associations";
 import { timeMemory } from "../telemetry";
-import { seal } from "./sleep-archive";
+import { lastProgress, seal } from "./sleep-archive";
+import { openingPromise } from "./memory-recall";
 
 async function open(state: State, at: number, cause: string, writes: Statement[], wakeMemory?: Evidence) {
   const life: Awake = {
@@ -77,42 +80,28 @@ async function open(state: State, at: number, cause: string, writes: Statement[]
       memory: wakeMemory,
     }),
   );
-  const cares = await all<{
-    content_version: number;
-    id: string;
-    scope: string;
-    body: string;
-    due: number | null;
-  }>(
-    `SELECT id,scope,body,due,content_version FROM available_memories WHERE kind='promise'
-    AND hidden=0 AND resolved=0 AND (due IS NULL OR due<=?) ORDER BY due IS NULL,abs(due-?),made DESC LIMIT 3`,
-    at + 86400000,
-    at,
-  );
-  for (const c of cares) {
-    const who = c.scope.startsWith("chat:") ? c.scope.slice(5) : "自己";
+  const [progress, reminder] = await Promise.all([lastProgress(at), openingPromise(at)]);
+  if (progress) writes.push(log(life.id, at, "sense", "self", progress));
+  if (reminder) {
+    const who = reminder.scope.startsWith("chat:") ? reminder.scope.slice(5) : "自己";
     writes.push(
       log(life.id, at, "sense", "self", {
+        openingPromise: reminder.id,
         candidates:
           who === "自己"
             ? [
                 {
                   kind: "promise",
-                  id: c.id,
-                  label: c.body.slice(0, 60),
-                  refs: { ["memory:" + c.id]: c.content_version },
+                  id: reminder.id,
+                  label: reminder.body.slice(0, 60),
+                  refs: { ["memory:" + reminder.id]: reminder.content_version },
                 },
               ]
             : [{ kind: "peer", id: who, label: who }],
-        refs: who === "自己" ? { ["memory:" + c.id]: c.content_version } : {},
+        refs: who === "自己" ? { ["memory:" + reminder.id]: reminder.content_version } : {},
         text:
-          "想起和" +
-          who +
-          "还有约定 " +
-          c.id +
-          "，" +
-          (who === "自己" ? c.body.slice(0, 120) : "可以找这位好友回忆原话") +
-          "。",
+          (who === "自己" ? "记得自己想做的一件事，" + reminder.body.slice(0, 120) : "和" + who + "还有约定，可以打开来信核对原话") +
+          (reminder.due == null ? "。还没有定时间，可以自己决定何时着手。" : "。回看时间是 " + local(reminder.due) + "。"),
       }),
     );
   }
@@ -138,6 +127,10 @@ function ring(state: State, at: number, writes: Statement[]) {
 }
 function stepResult(state: State, status: string) {
   return { status, next: Math.min(state.nextAt, nextBell(state)), session: state.life?.id ?? null };
+}
+function pauseDeadline(p: Pause) {
+  return (p.kind === "wait" || p.kind === "rest") && p.until === Number.MAX_SAFE_INTEGER
+    ? p.start + eventReviewInterval : p.until;
 }
 export async function projectAwakeRequest(t: Acting, at: number, seed = "estimate") {
   return transaction(async () => {
@@ -217,14 +210,16 @@ async function advancePause(t: Acting) {
         " 分 " +
         (elapsed % 60) +
         " 秒。" +
-        (matched < p.until ? "约定的事件已发生。" : ""),
+        (matched <= p.until
+          ? (bell <= (signal ?? Infinity) ? "闹钟响了。" : "等的事件已发生。")
+          : p.target ? "到了复查时间，还没有等到这项回执，可以继续做别的事。" : ""),
     };
   }
   if (p.kind === "rest" && t.state.currentActivity) {
     t.writes.push(stmt("UPDATE activities SET until=? WHERE id=?", t.now, t.state.currentActivity));
     delete t.state.currentActivity;
   }
-  note.memory ??= { kind: "event" };
+  if (p.kind === "settle" || (p.kind === "reading" && note.perception)) note.memory ??= { kind: "event" };
   t.writes.push(log(t.life.id, t.now, "sense", p.scope, note));
   if (note.perception && t.life.scope === p.scope) await perceptionHint(t, note, p.scope);
   // A finished passage cannot keep costing attention while the process is offline.
@@ -294,6 +289,13 @@ export async function tick(clock: () => number = Date.now) {
     } else if (!state.life) await open(state, state.wokeAt ?? start, "你醒来了", writes);
     const t: Acting = { state, life: state.life!, now: start, clock, writes, newMem: [] };
     if (t.life.pause) {
+      const pause = t.life.pause;
+      const deadline = pauseDeadline(pause);
+      if (deadline !== pause.until) {
+        pause.until = deadline;
+        state.nextAt = Math.min(state.nextAt, pause.until);
+        await save();
+      }
       const status = await advancePause(t);
       if (status !== "ready") {
         // An undisturbed pause is read-only. Neither a heartbeat nor a transport retry is a turn.
@@ -363,10 +365,14 @@ export async function tick(clock: () => number = Date.now) {
           t.life.id,
           turn - 1,
         ).run();
-        if (update.changes)
+        if (update.changes) {
           await frame(t.life.id, "error", t.life.scope, clock(), turn, attempt, {
             error: actionProblem(error),
           }).run();
+          if (error instanceof ToolCallError) await log(t.life.id, clock(), "sense", t.life.scope, {
+            text: error.message, turn, attempt,
+          }).run();
+        }
       });
       throw error;
     }
@@ -688,6 +694,7 @@ export async function nextLifeTime(at = Date.now()) {
   const { state } = await house(at);
   return Math.min(
     state.nextAt,
+    state.life?.pause ? pauseDeadline(state.life.pause) : Infinity,
     nextBell(state),
     state.mode === "awake" ? ((await nextPromise(at)) ?? Infinity) : Infinity,
   );

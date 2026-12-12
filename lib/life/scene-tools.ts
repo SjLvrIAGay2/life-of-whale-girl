@@ -14,6 +14,7 @@ import { mediaOptions } from "./media-tools";
 import { siteOptions } from "./site-tools";
 import {
   definitions,
+  navigationOption,
   opaque,
   type Add,
   type Args,
@@ -465,13 +466,36 @@ function sceneMenu(
           refs: {},
         });
   }
-  return [
+  const unique = [
     ...new Map(
       mounted
         .filter((o) => !omitted.has(o))
         .map((o) => [JSON.stringify([o.model ?? o.entry, o.modelFixed ?? o.fixed, o.free]), o]),
     ).values(),
   ];
+  return legacy ? unique : unique.map(navigationOption);
+}
+
+function nextNavigation(options: Option[], area: string | undefined, p: Physical) {
+  if (!area) return;
+  const find = (test: (o: Option) => boolean) => options.find(test);
+  const byName = (name: EntryName) => find(o => o.entry === name);
+  const go = (place: string) => find(o => o.entry === "look" && o.fixed.place === place);
+  const open = (kind: string) => find(o => o.entry === "look" && typeof o.fixed.device === "string" && !o.fixed.app && o.fixed.area === kind);
+  switch (area) {
+    case "site": return byName("site_inspect_draft") ?? find(o => o.entry === "look" && o.data.editor === true)
+      ?? open("computer") ?? go("computer");
+    case "studio": return byName("works") ?? go("desk");
+    case "memory": return byName("promises") ?? byName("recall");
+    case "bili": case "heybox": case "reading": {
+      const site = area === "reading" ? "bili" : area;
+      return byName(site === "bili" ? "bili_list_bookmarks" : "heybox_list_bookmarks")
+        ?? find(o => o.entry === "look" && typeof o.fixed.app === "string" && !o.fixed.section && appKind(p.cabin.get(o.fixed.app)) === site)
+        ?? open("phone") ?? open("computer")
+        ?? find(o => o.entry === "pick_up" && typeof o.fixed.target === "string" && p.cabin.get(o.fixed.target).type === "phone")
+        ?? go("computer");
+    }
+  }
 }
 
 export async function mountScene(
@@ -645,10 +669,15 @@ export async function mountScene(
       defaults,
     );
   };
+  const promises = known("promise");
+  const scheduled = new Set((promises.length ? await all<{ id: string }>(
+    "SELECT id FROM available_memories WHERE id=ANY(?::text[]) AND kind='promise' AND resolved=0 AND due IS NOT NULL AND scope IN ('public',?)",
+    promises.map(c => c.id), scope,
+  ) : []).map(r => r.id));
   for (const c of [
     ...known("delivery"),
     ...known("drawing"),
-    ...known("promise"),
+    ...promises.filter(c => scheduled.has(c.id)),
     ...known("alarm"),
     ...peers.map((x) => ({ ...x, kind: "mail" })),
   ] as Candidate[]) {
@@ -660,7 +689,7 @@ export async function mountScene(
         "ref",
         c,
         ["minutes", "until", ...(peers.length ? ["interruptPeer"] : [])],
-        { alarmDue: due, picks: peers.length ? { interruptPeer: peerIds } : {} },
+        { picks: peers.length ? { interruptPeer: peerIds } : {} },
         String(due ?? ""),
         { event: c.kind },
       );
@@ -880,6 +909,8 @@ export async function mountScene(
   const descriptions = unique.map((o) =>
     [o.model ?? o.entry, JSON.stringify(o.modelFixed ?? o.fixed), o.label].join(" "),
   );
+  const lastTurn = recentRows.findLast(row => row.kind === "turn");
+  const next = !legacy && lastTurn && JSON.parse(lastTurn.data).name === "look" && nextNavigation(unique, area, p);
   const here = t.state.position!;
   return {
     options: unique,
@@ -902,7 +933,8 @@ export async function mountScene(
       (held ? (p.allowed(held) ? held.id : "有一件物品") : "空") +
       "，前台 " +
       (app?.id ?? device?.id ?? "未开屏") +
-      "。\n现在可选\n" +
+      "。" + (next ? "\n此处可直接选择 " + (next.model ?? next.entry) + " " + JSON.stringify(next.modelFixed ?? next.fixed) + " " + next.label : "") +
+      "\n现在可选\n" +
       descriptions.join("\n"),
   };
 }

@@ -37,6 +37,13 @@ export type Add = (
   defaults?: string[],
 ) => void;
 const key = (v: unknown) => JSON.stringify(v);
+// A single selected route preserves the binding between device, app and destination.
+// Use only fields already visible in the schema. Labels can contain private material.
+export function navigationOption(o: Option): Option {
+  if (o.entry !== "look" || (Object.keys(o.fixed).length === 1 && ("section" in o.fixed || "link" in o.fixed))) return o;
+  const step = Object.entries(o.fixed).map(([k, v]) => k + "=" + encodeURIComponent(String(v))).join("&") || "here";
+  return { ...o, modelFixed: { step } };
+}
 export function opaque(seed: string, kind: string, id: string) {
   return (
     "c" +
@@ -108,7 +115,9 @@ export function definitions(options: Option[]) {
 export function resolveChoice(options: Option[], choice: Choice) {
   const matching = options.filter((o) => {
     if ((o.model ?? o.entry) !== choice.name) return false;
-    const fixed = o.modelFixed ?? o.fixed;
+    // Older clients can still submit an entire original tuple, subject to the same live checks.
+    const fixed = o.entry === "look" && o.modelFixed?.step && !Object.hasOwn(choice.args, "step")
+      ? o.fixed : o.modelFixed ?? o.fixed;
     if (o.free.some((k) => schemaFor(o.entry).required?.includes(k) && choice.args[k] === undefined))
       return false;
     return (
@@ -119,7 +128,17 @@ export function resolveChoice(options: Option[], choice: Choice) {
       )
     );
   });
-  if (matching.length !== 1) throw Error("请选择这一轮展示的一组参数和对象");
+  if (matching.length !== 1) {
+    const choices = options.filter(o => (o.model ?? o.entry) === choice.name);
+    if (choice.name === "look" && choices.some(o => o.modelFixed?.step)) {
+      const nearest = choices.find(o => o.fixed.device && o.fixed.device === choice.args.device && o.fixed.app === choice.args.app)
+        ?? choices.find(o => o.fixed.place && o.fixed.place === choice.args.place && o.fixed.target === choice.args.target)
+        ?? choices.find(o => o.fixed.area && o.fixed.area === choice.args.area)
+        ?? choices.find(o => !Object.keys(o.fixed).length);
+      if (nearest) throw Error("查看时只选一行。例如 " + JSON.stringify(nearest.modelFixed ?? nearest.fixed) + "（" + nearest.label + "）。");
+    }
+    throw Error("请选择当前菜单里同一行的动作和对象，再填写该动作需要的内容。");
+  }
   const option = matching[0];
   const args = entries[option.entry].schema.parse({
     ...Object.fromEntries(Object.entries(choice.args).filter(([k]) => option.free.includes(k))),
@@ -128,7 +147,7 @@ export function resolveChoice(options: Option[], choice: Choice) {
   for (const [field, values] of Object.entries((option.data.picks as Picks | undefined) ?? {})) {
     if (args[field] === undefined) continue;
     const selected = values[String(args[field])];
-    if (selected === undefined) throw Error("选项不在本次请求内");
+    if (selected === undefined) throw Error("请从本轮菜单中重新选择" + field + "，旧回执里的编号已经失效。");
     args[field] = selected;
   }
   return { option, args };
