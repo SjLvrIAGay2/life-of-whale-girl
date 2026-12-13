@@ -1,5 +1,6 @@
 import { numbers } from "../config/numbers.ts";
 import { texts } from "../config/texts.ts";
+import { activityById } from "../content/activity.ts";
 export function archivePage(home, params) {
   const n=numbers.read(home.config), size=n.archivePageSize;
   const type=params.get("archive"),day=params.get("day")||"",month=params.get("month")||"",query=(params.get("q")||"").trim().slice(0,90).toLocaleLowerCase(),
@@ -14,7 +15,7 @@ export function archivePage(home, params) {
     posts:home.posts.slice(0,n.homePostCount),art:home.art.slice(0,n.homeArtCount)};
   const target=params.get("activity");
   if(target && !published.activities?.some(a=>a.id===target)) {
-    const item=activities.find(a=>a.id===target);
+    const item=activityById(activities,target);
     if(item) published.activities=[...(published.activities??[]),item];
   }
   if(type!=="journal" && type!=="gallery") return {...published,posts:home.posts.slice(0,n.homePostCount),art:home.art.slice(0,n.homeArtCount)};

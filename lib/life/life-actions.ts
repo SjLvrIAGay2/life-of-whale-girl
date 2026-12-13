@@ -6,6 +6,7 @@ import { dayOf, residentId } from "../../content/initial";
 import { all, one, stmt } from "../../db/connection";
 import { memory } from "../../db/memories";
 import { activityPage, play, publicActivity, record } from "../activities";
+import { gameCatalog, repeatedPosition } from "../games";
 import { arrange } from "../cabin-furniture";
 import { incomingTime } from "../chat-timing";
 import { prepareWorkEdit } from "../works";
@@ -521,10 +522,16 @@ const handlers: Handlers = {
   check_receipt: (t, a) => checkReceipt(t, a.id),
   send_qq: sendQQ,
   async game(t, a) {
-    const result = await play(t, a, crypto.randomUUID());
-    if (a.op !== "look") record(t, result);
+    const result = await play(t, a);
+    const { game, replay } = result;
+    const rules = ["start", "look", "resume"].includes(a.op) ? gameCatalog[game.kind].rules : "";
+    const visits = replay && (result.moved || a.op === "resume") && !game.result ? repeatedPosition(replay) : 0;
+    const hint = visits > 1
+      ? "你和箱子都回到了之前的位置，这个局面已出现 " + visits + " 次。想想从哪一侧能推动箱子，试试不同的路线。"
+      : "";
     return {
-      text: "棋局 " + result.save + "\n" + result.game.board.join("\n") + "\n" + result.game.feedback,
+      text: ["棋局 " + result.save, rules, ...game.board, rules.includes(game.feedback) ? "" : game.feedback,
+        game.result, hint].filter(Boolean).join("\n"),
       ref: result.save,
       candidates:[{kind:"game",id:result.save,label:result.game.feedback}],
       query: a.op === "look",

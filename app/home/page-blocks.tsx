@@ -26,7 +26,7 @@ function logTitle(a: PublicActivity, copy: typeof texts.defaults) {
   if (d?.kind === "draw" && d.title) return d.title;
   if (d?.kind === "game")
     return d.game.kind === "gomoku"
-      ? formatText(copy.gomokuTitle, {count:d.game.moves.length})
+      ? formatText(copy.gomokuTitle, {count:d.game.steps})
       : formatText(copy.sokobanTitle, {level:d.game.level});
   return a.label;
 }
@@ -173,6 +173,9 @@ export function PageBlocks({
                     {a.detail && (
                       <Text size="sm" tone="secondary">
                         {a.restCount ? formatText(copy.restDuration, {minutes:Math.max(0,Math.floor((Math.min(now,a.until)-a.made)/60000))}) : a.label}
+                        {a.detail.kind === "game" && a.detail.game.kind === "sokoban" &&
+                          " · " + formatText(copy.stepsTaken, { count: a.detail.game.steps })}
+                        {a.detail.kind === "game" && (a.detail.replay?.moves.length || a.detail.game.moves.length) > 0 && " · 可回放"}
                       </Text>
                     )}
                   </Stack>

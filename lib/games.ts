@@ -21,6 +21,7 @@ export type GameCommand = {
   move?: string;
   note?: string;
 };
+export type PuzzleReplay = { start: string[]; moves: string[] };
 const directions: Record<string, [number, number]> = {
   up: [-1, 0],
   down: [1, 0],
@@ -29,10 +30,11 @@ const directions: Record<string, [number, number]> = {
 };
 const size = gomoku.boardSize;
 const cellName = (r: number, c: number) => String.fromCharCode(65 + c) + (r + 1);
-export function positionAt(moves: Move[], count: number) {
-  const board = Array.from({ length: size }, () => Array<string>(size).fill("."));
-  for (const { cell, stone } of moves.slice(0, count)) {
-    board[Number(cell.slice(1)) - 1][cell.charCodeAt(0) - 65] = stone === "黑" ? "X" : "O";
+export function positionAt(moves: Move[], count: number, finalBoard?: string[]) {
+  // A public replay can start partway through a game. Retain the stones already on the board.
+  const board = finalBoard?.map(row => [...row]) ?? Array.from({ length: size }, () => Array<string>(size).fill("."));
+  for (const { cell, stone } of finalBoard ? moves.slice(count) : moves.slice(0, count)) {
+    board[Number(cell.slice(1)) - 1][cell.charCodeAt(0) - 65] = finalBoard ? "." : stone === "黑" ? "X" : "O";
   }
   return board.map((row) => row.join(""));
 }
@@ -71,6 +73,25 @@ function pushBox(g: Game, move: string) {
   g.steps++;
   g.feedback = box ? "箱子向前移了一格。" : "走了一格。";
   if (!g.board.some((row) => row.includes("$"))) g.result = "所有箱子都就位了，过关！";
+  return box;
+}
+
+// Use the same movement rules for the resident's observations and the visitor's replay.
+export function puzzleFrames(replay: PuzzleReplay) {
+  const g = fresh("sokoban");
+  g.board = replay.start;
+  const frames = [{ board: g.board, pushed: false }];
+  for (const move of replay.moves) {
+    const pushed = pushBox(g, move) === true;
+    frames.push({ board: g.board, pushed });
+  }
+  return frames;
+}
+
+export function repeatedPosition(replay: PuzzleReplay) {
+  const frames = puzzleFrames(replay);
+  const current = frames.at(-1)!.board.join("\n");
+  return frames.filter(f => f.board.join("\n") === current).length;
 }
 const lines = [
   [1, 0],

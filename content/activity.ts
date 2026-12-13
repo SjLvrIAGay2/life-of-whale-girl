@@ -3,7 +3,7 @@ import { formatText } from "../config/options.ts";
 import { sourceNames, levelKeys, verbKeys, readingFailures } from "../config/texts/reading.ts";
 import { numbers } from "../config/numbers.ts";
 import type { Overrides } from "../config/options.ts";
-import type { Game, GameCommand } from "../lib/games";
+import type { Game, GameCommand, PuzzleReplay } from "../lib/games";
 import type { ReadRequest, Story } from "../lib/media/reading";
 
 export type Visibility = "hidden" | "summary" | "detail";
@@ -24,9 +24,19 @@ export type Reading = {
   root?: string;
   comments?: { id: string; text: string; parent: string }[];
 };
+export type GameActivity = {
+  kind: "game";
+  save: string;
+  game: Game;
+  op: GameCommand["op"];
+  input?: string;
+  moved?: boolean;
+  replay?: PuzzleReplay;
+  previousSteps?: Record<string, number>;
+};
 export type Experience =
   | Reading
-  | { kind: "game"; save: string; game: Game; op: GameCommand["op"]; input?: string; moved?: boolean }
+  | GameActivity
   | { kind: "draw"; description:string; title?:string; art?:string }
   | { kind: "rest"; description: string; rest?: {since:number;posture:"in_bed"|"up";minutes:number;timing:"chosen"|"default"} }
   | { kind: "sleep" | "room"; description: string };
@@ -39,7 +49,18 @@ export type PublicActivity = {
   detail?: Experience;
   remark?: string;
   restCount?: number;
+  replayAt?: number;
 };
+
+// An old per-move URL opens that frame, without adding a second entry to the diary.
+export function activityById(rows: PublicActivity[], id: string) {
+  const direct = rows.find(a => a.id === id);
+  if (direct) return direct;
+  for (const row of rows) {
+    const steps = row.detail?.kind === "game" && row.detail.previousSteps;
+    if (steps && Object.hasOwn(steps, id)) return { ...row, id, replayAt: steps[id] };
+  }
+}
 
 // Group only the timeline presentation; individual activity URLs and evidence remain intact.
 export function groupRestActivities(rows: PublicActivity[]) {

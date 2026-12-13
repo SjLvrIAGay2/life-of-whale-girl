@@ -1,9 +1,10 @@
 "use client";
 import { useSiteCopy } from "./site-copy";
 import { formatText } from "../config/options";
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { PublicHome } from "../content/initial";
-import { readingOutcome, sourceNames, videoPart, type PublicActivity } from "../content/activity";
+import { readingOutcome, sourceNames, videoPart, type GameActivity, type PublicActivity } from "../content/activity";
+import { positionAt, puzzleFrames } from "../lib/games";
 import { programFrame, programRows, type Part, type Program } from "../content/site";
 import { Button, Flex, Grid, Icon, Image, Link, Paragraph, Progress, Stack, Text, Title } from "./yuki";
 
@@ -65,6 +66,67 @@ export function Board({ board, chess, last }: { board: string[]; chess: boolean;
     </Grid>
   );
 }
+function GameReplay({ entry, initial }: { entry: GameActivity; initial?: number }) {
+  const copy = useSiteCopy();
+  const { game, replay } = entry;
+  const chess = game.kind === "gomoku";
+  const frames = useMemo(() => replay && puzzleFrames(replay), [replay]);
+  const total = chess ? game.moves.length : replay?.moves.length ?? 0;
+  // Follow live play until the visitor chooses a particular frame.
+  const [cursor, setCursor] = useState(initial);
+  const [playing, setPlaying] = useState(false);
+  const index = Math.min(cursor ?? total, total);
+  const latest = index === total;
+  const move = chess ? game.moves[index - 1] : undefined;
+  const board = latest ? game.board : chess ? positionAt(game.moves, index, game.board) : frames![index].board;
+  const steps = game.steps - total + index;
+  const input = replay?.moves[index - 1];
+  const direction = input && ({ left: "左", right: "右", up: "上", down: "下" }[input] ?? input);
+  const feedback = latest && entry.moved === false ? game.feedback :
+    move ? formatText(copy.lastMove, { stone: move.stone, cell: move.cell }) :
+    !index && total ? (steps ? "从这里继续。" : "开局。") :
+    direction ? "向" + direction + (frames?.[index].pushed ? "推了一格箱子。" : "走了一格。") : game.feedback;
+  useEffect(() => {
+    if (!playing) return;
+    const timer = setTimeout(() => {
+      setCursor(index + 1);
+      if (index + 1 >= total) setPlaying(false);
+    }, 850);
+    return () => clearTimeout(timer);
+  }, [playing, index, total]);
+  function seek(step: number) {
+    setPlaying(false);
+    setCursor(step === total ? undefined : step);
+  }
+  return (
+    <Stack className="game-replay" gap="3">
+      <Board board={board} chess={chess} last={move?.cell} />
+      <Flex justify="between" align="center" wrap gap="2">
+        <Text strong>{chess ? formatText(copy.chessMoveCount, { moves: steps }) :
+          formatText(copy.puzzleLevel, { level: game.level }) + " · " + formatText(copy.stepsTaken, { count: steps })}</Text>
+        <Text tone="secondary">{latest ? game.result || (game.paused ? copy.pausedGame : chess ? copy.blackToMove : "") : "回放中"}</Text>
+      </Flex>
+      {total > 0 && (
+        <>
+          <Flex align="center" gap="3">
+            <input type="range" aria-label="对局回放进度" min={0} max={total} value={index}
+              onChange={event => seek(Number(event.target.value))} />
+            <Text size="sm">{index} / {total}</Text>
+          </Flex>
+          <Flex gap="2" justify="center" wrap>
+            <Button variant="outline" disabled={!index} onClick={() => seek(index - 1)}>上一步</Button>
+            <Button variant="outline" onClick={() => {
+              if (latest) setCursor(0);
+              setPlaying(!playing);
+            }}>{playing ? "暂停回放" : latest ? "从头回放" : "继续回放"}</Button>
+            <Button variant="outline" disabled={latest} onClick={() => seek(index + 1)}>下一步</Button>
+          </Flex>
+        </>
+      )}
+      <Paragraph>{feedback}</Paragraph>
+    </Stack>
+  );
+}
 export function ActivityDetail({ item }: { item: PublicActivity }) {
   const copy=useSiteCopy();
   const e = item.detail;
@@ -74,44 +136,7 @@ export function ActivityDetail({ item }: { item: PublicActivity }) {
       {e.kind === "draw" && e.art && e.title && (
         <Stack gap="2"><Text strong>{e.title}</Text><Image src={"/picture/"+e.art} alt={e.title} fit="contain" width="100%" preview /></Stack>
       )}
-      {e.kind === "game" && (
-        <>
-          <Board board={e.game.board} chess={e.game.kind === "gomoku"} last={e.game.moves.at(-1)?.cell} />
-          <Flex gap="3" wrap>
-            <Text strong>
-              {e.game.kind === "gomoku"
-                ? formatText(copy.chessMoveCount,{moves:e.game.moves.length})
-                : formatText(copy.puzzleLevel,{level:e.game.level})}
-            </Text>
-            <Text tone="secondary">
-              {e.game.result ||
-                (e.game.paused
-                  ? copy.pausedGame
-                  : e.game.kind === "gomoku"
-                    ? copy.blackToMove
-                    : formatText(copy.stepsTaken, {count:e.game.steps}))}
-            </Text>
-          </Flex>
-          <Paragraph>
-            {e.input && (
-              <Text strong>
-                {e.game.kind === "gomoku"
-                  ? formatText(copy.selectedCell,{cell:e.input})
-                  : "我试着向" +
-                    ({ left: "左", right: "右", up: "上", down: "下" }[e.input] ?? e.input) +
-                    "走"}
-                。{" "}
-              </Text>
-            )}
-            {e.game.feedback}
-          </Paragraph>
-          {e.game.moves.length > 0 && (
-            <Text size="sm">
-              {formatText(copy.lastMove,{stone:e.game.moves.at(-1)!.stone,cell:e.game.moves.at(-1)!.cell})}
-            </Text>
-          )}
-        </>
-      )}
+      {e.kind === "game" && <GameReplay key={item.id} entry={e} initial={item.replayAt} />}
       {e.kind === "reading" && (
         <>
           <Text className="eyeline">

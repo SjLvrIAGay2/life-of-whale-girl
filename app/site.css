@@ -304,6 +304,15 @@ body {
 .source-title {
   font-size: 18px;
 }
+.game-replay {
+  width: min(100%, 440px);
+}
+.game-replay input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--yuki-color-primary);
+  cursor: pointer;
+}
 .board {
   width: min(100%, 440px);
   background: #e8d6ac;

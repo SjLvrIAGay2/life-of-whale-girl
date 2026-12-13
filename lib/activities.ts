@@ -3,7 +3,7 @@ import { texts } from "../config/texts.ts";
 import { all, one, stmt } from "../db/connection";
 import type { Memory } from "../db/memories";
 import type { State } from "../content/initial";
-import { experienceLabel, videoPart, type Experience, type PublicActivity, type Reading, type Visibility } from "../content/activity";
+import { activityById, experienceLabel, videoPart, type Experience, type GameActivity, type PublicActivity, type Reading, type Visibility } from "../content/activity";
 import { gameCatalog, legalMoves, playGame, type Game, type GameCommand } from "./games";
 import { isBiliAccountRead, type Observation, type ReadRequest } from "./media/reading";
 import { reflectionActivities } from "./reflection";
@@ -83,7 +83,7 @@ export function readExperience(q: ReadRequest, result: Observation): Reading | u
     ...(result.comments?.length ? { comments: result.comments.slice(0, 24) } : {}),
   };
 }
-export async function play(t: Turn, command: GameCommand, eventId: string) {
+export async function play(t: Turn, command: GameCommand): Promise<GameActivity> {
   const saved =
     command.op === "start"
       ? null
@@ -95,10 +95,39 @@ export async function play(t: Turn, command: GameCommand, eventId: string) {
         );
   const prior: Game | undefined = saved ? JSON.parse(saved.position) : undefined;
   const game = playGame(prior, command);
-  const placed = command.op === "move" ? game.moves[prior?.moves.length ?? 0] : undefined;
-  if (placed?.note) placed.origin = eventId;
   const id = saved?.id ?? crypto.randomUUID();
-  if (command.op !== "look") t.writes.push(
+  const result: GameActivity = { kind: "game", game, save: id, op: command.op };
+  if (command.op === "look") return result;
+
+  // Keep a stable activity per game. Never append private moves to a public replay,
+  // even if sharing switches back to detail later in the same game.
+  const visibility = t.state.sharing ?? "detail";
+  const last = saved && await one<Row>(
+    `SELECT * FROM activities WHERE detail#>>'{detail,kind}'='game' AND detail#>>'{detail,save}'=?
+      ORDER BY ordinal DESC LIMIT 1`, id,
+  );
+  const previous: GameActivity | undefined = last && last.visibility === visibility
+    ? JSON.parse(last.detail).detail : undefined;
+  const continuing = last && previous && prior && previous.game.kind === game.kind &&
+    previous.game.level === game.level && previous.game.steps === prior.steps &&
+    previous.game.board.join("\n") === prior.board.join("\n") &&
+    command.op !== "restart" && command.op !== "next";
+  const activityId = continuing ? last.id : crypto.randomUUID();
+  if (continuing && previous.previousSteps) result.previousSteps = previous.previousSteps;
+  if (command.op === "move") {
+    result.input = command.move;
+    result.moved = game.steps !== prior?.steps;
+    const placed = game.moves[prior?.moves.length ?? 0];
+    if (placed?.note) placed.origin = activityId;
+  }
+  if (game.kind === "sokoban") {
+    result.replay = (continuing && previous.replay) || {
+      start: command.op === "move" ? prior!.board : game.board,
+      moves: [],
+    };
+    if (result.moved && command.move) result.replay.moves.push(command.move);
+  }
+  t.writes.push(
     stmt(
       "INSERT INTO play_saves(id,kind,updated,position) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,position=excluded.position",
       id,
@@ -107,13 +136,22 @@ export async function play(t: Turn, command: GameCommand, eventId: string) {
       JSON.stringify(game),
     ),
   );
-  return {
-    kind: "game",
-    game,
-    save: id,
-    op: command.op,
-    ...(command.op === "move" ? { input: command.move, moved: game.steps !== prior?.steps } : {}),
-  } as const;
+  if (game.kind === "gomoku" && prior && command.op !== "restart") {
+    // Keep the complete save, but only publish the move sequence of this sharing interval.
+    const start = prior.steps - (continuing ? previous.game.moves.length : 0);
+    if (start > 0) result.game = { ...game, moves: game.moves.slice(start) };
+  }
+  if (continuing) {
+    if (t.state.currentActivity !== activityId) endActivity(t);
+    t.state.currentActivity = activityId;
+    t.state.activity = experienceLabel(result, texts.read(t.state.config));
+    // Updating the row also advances its publication cursor. Preserve remarks and other metadata.
+    t.writes.push(stmt(
+      "UPDATE activities SET made=?,until=?,detail=jsonb_set(detail,'{detail}',?::jsonb) WHERE id=?",
+      t.now, Math.max(t.now, t.state.nextAt), JSON.stringify(result), activityId,
+    ));
+  } else record(t, result, visibility, activityId);
+  return result;
 }
 function accountContext(value: unknown) {
   const saved=value as Partial<Observation> | null;
@@ -221,8 +259,11 @@ export async function activityPage(state: State, offset: number, limit: number) 
   return project(rows, state.sharing ?? "detail",state.config);
 }
 export async function publicActivity(state: State, id: string) {
-  const row = await one<Row>("SELECT * FROM activities WHERE id=? AND visibility<>'hidden'", id);
-  return row ? (await project([row], state.sharing ?? "detail",state.config))[0] : undefined;
+  if (state.sharing === "hidden") return;
+  const row = await one<Row>("SELECT * FROM activities WHERE id=? AND visibility<>'hidden'", id) ??
+    await one<Row>(`SELECT * FROM activities WHERE visibility='detail' AND detail#>>'{detail,kind}'='game'
+      AND jsonb_exists(detail#>'{detail,previousSteps}',?)`, id);
+  if (row) return activityById(await project([row], state.sharing ?? "detail",state.config), id);
 }
 export async function activityArchive(state: State, cursor: number, limit: number) {
   const rows =

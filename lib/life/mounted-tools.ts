@@ -1,4 +1,5 @@
 import { sitePageLimit } from "../../config/site.ts";
+import { gameRules } from "../../config/tool-guides/games";
 import { z } from "zod";
 import { catalog } from "./react-tools";
 
@@ -133,7 +134,7 @@ export const entries = {
   start_game: tool("新开一局游戏。", { game }),
   look_game: tool("看选中存档的盘面。", part),
   play_gomoku: tool("在这盘五子棋的空位落子。", { id, move: id }),
-  move_sokoban: tool("在这关沿可行方向移动一步。", { id, move: id }),
+  move_sokoban: tool(gameRules.sokoban, { id, move: id }),
   pause_game: tool("暂存这一局。", part),
   resume_game: tool("接着玩这一局。", part),
   add_furniture: tool("在小屋添置一件家具。", { kind: id, ...layout }),

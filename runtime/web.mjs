@@ -2,6 +2,7 @@ import { routes } from "../config/routes.ts";
 import { numbers } from "../config/numbers.ts";
 import { links } from "../config/links.ts";
 import { texts } from "../config/texts.ts";
+import { activityById } from "../content/activity.ts";
 import { createServer, request as proxyRequest } from "node:http";
 import { readFileSync, createReadStream, statSync } from "node:fs";
 import { join, extname, dirname, resolve, sep } from "node:path";
@@ -93,7 +94,7 @@ createServer(async (req, res) => {
         return;
     }
     if(u.pathname===routes.activityData && req.method==="GET") {
-      const item=(getHome().activityArchive??getHome().activities??[]).find(a=>a.id===u.searchParams.get("id"));
+      const item=activityById(getHome().activityArchive??getHome().activities??[],u.searchParams.get("id")??"");
       return reply(res,item?200:404,"application/json; charset=utf-8",JSON.stringify(item??{error:"没有这次公开活动"}));
     }
     if (
@@ -149,7 +150,7 @@ createServer(async (req, res) => {
     if(!extname(u.pathname) && !["internal","picture"].includes(slug)) {
       const h=getHome(), pages=h.site?.pages??[{slug:"home"},{slug:"days"},{slug:"journal"},{slug:"gallery"}];
       const page=pages.find(p=>p.slug===slug);
-      const entry=parts.length===2 && ((slug==="activity" && (h.activityArchive??h.activities)?.some(a=>a.id===parts[1])) ||
+      const entry=parts.length===2 && ((slug==="activity" && activityById(h.activityArchive??h.activities??[],parts[1])) ||
         (slug==="journal" && h.posts.some(p=>p.day===parts[1])));
       if(!(entry || (parts.length<=1 && (page || ["manage","preview"].includes(slug)) && u.pathname!=="/home")))
         return reply(res,404,"text/plain; charset=utf-8","找不到这个页面");
