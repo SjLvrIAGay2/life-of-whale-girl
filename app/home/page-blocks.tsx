@@ -16,9 +16,11 @@ import { findActivity, type Block, type Site } from "../../content/site";
 import { ActivityDetail, Board, Interactive } from "../activity";
 import { Grid, GridItem, Icon, Image, Link, Paragraph, Stack, Text, Title, Typography } from "../yuki";
 import { Room } from "./room-scene";
+import { ArchiveEmpty, ArchiveSearch, WorkRecord } from "./archive";
 import { date, moment } from "./time";
 
 const entry = (a: PublicActivity) => routes.activity + encodeURIComponent(a.id);
+const sentence = (label: string) => /[。！？…!?]$/.test(label) ? label : label + "。";
 
 function logTitle(a: PublicActivity, copy: typeof texts.defaults) {
   const d = a.detail;
@@ -62,13 +64,13 @@ function Status({
                 : when === "刚刚"
                   ? copy.statusRecent
                   : copy.statusPrevious}
-            {a.label}。
+            {sentence(a.label)}
           </Text>
           <Icon name="arrow-right" size={16} />
         </Link>
       ) : (
         <Text tone="secondary" size="sm">
-          {home.syncedAt && now-home.syncedAt>numbers.read(home.config).syncStaleMs ? copy.syncPrefix : ""}{home.activity}。
+          {home.syncedAt && now-home.syncedAt>numbers.read(home.config).syncStaleMs ? copy.syncPrefix : ""}{sentence(home.activity)}
         </Text>
       )}
     </Stack>
@@ -79,12 +81,14 @@ export function PageBlocks({
   home,
   site,
   now,
+  search,
   full = false,
 }: {
   blocks: Block[];
   home: PublicHome;
   site: Site;
   now: number;
+  search?: string;
   full?: boolean;
 }) {
   const copy=useSiteCopy(), n=numbers.read(home.config);
@@ -112,7 +116,7 @@ export function PageBlocks({
         return (
           <Stack gap="4">
             {heading}
-            <PageBlocks blocks={b.children ?? []} home={home} site={site} now={now} full={full} />
+            <PageBlocks blocks={b.children ?? []} home={home} site={site} now={now} search={search} full={full} />
           </Stack>
         );
       case "art":
@@ -170,7 +174,7 @@ export function PageBlocks({
                   <Text className="log-date">{moment(a.made)}</Text>
                   <Stack gap="1">
                     <Text className="log-title">{logTitle(a,copy)}</Text>
-                    {a.detail && (
+                    {a.detail && (a.restCount || a.label !== logTitle(a,copy)) && (
                       <Text size="sm" tone="secondary">
                         {a.restCount ? formatText(copy.restDuration, {minutes:Math.max(0,Math.floor((Math.min(now,a.until)-a.made)/60000))}) : a.label}
                         {a.detail.kind === "game" && a.detail.game.kind === "sokoban" &&
@@ -242,20 +246,17 @@ export function PageBlocks({
         return (
           <Stack gap="5">
             {heading}
+            <ArchiveSearch home={home} page="gallery" search={search} />
             {home.art.length ? (
               <Grid columns={12} gap="5">
                 {home.art.map((a) => (
                   <GridItem key={a.id} span={6} responsive={{ md: 4 }}>
-                    <Stack gap="2">
-                      <Image src={routes.picture + a.id} alt={a.title} preview fit="contain" width="100%" />
-                      <Text>{a.title}</Text>
-                      <Text className="caption">{date(a.made)}</Text>
-                    </Stack>
+                    <WorkRecord art={a} />
                   </GridItem>
                 ))}
               </Grid>
             ) : (
-              <Text tone="secondary">{copy.emptyGallery}</Text>
+              <ArchiveEmpty search={search} fallback={copy.emptyGallery} />
             )}
           </Stack>
         );
@@ -269,6 +270,7 @@ export function PageBlocks({
                 {w.steps[0]?.url?.startsWith(routes.activity) ?
                   <Link href={w.steps[0].url}>{w.steps[0].body}</Link> :
                   <Paragraph>{w.steps[0]?.body ?? w.next}</Paragraph>}
+                <WorkRecord work={w} />
               </Stack>
             ))}
           </Stack>
@@ -277,6 +279,7 @@ export function PageBlocks({
         return (
           <Stack gap="4">
             {heading}
+            <ArchiveSearch home={home} page="journal" search={search} />
             {home.posts.length ? (
               home.posts.map((p) => (
                 <Typography as="article" key={p.day} className="journal-line">
@@ -290,7 +293,7 @@ export function PageBlocks({
                 </Typography>
               ))
             ) : (
-              <Text tone="secondary">{copy.emptyJournal}</Text>
+              <ArchiveEmpty search={search} fallback={copy.emptyJournal} />
             )}
           </Stack>
         );

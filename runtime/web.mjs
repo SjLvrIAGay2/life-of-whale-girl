@@ -3,12 +3,15 @@ import { numbers } from "../config/numbers.ts";
 import { links } from "../config/links.ts";
 import { texts } from "../config/texts.ts";
 import { activityById } from "../content/activity.ts";
+import { pageExists, pageLocation } from "../content/archive.ts";
 import { createServer, request as proxyRequest } from "node:http";
+import { pipeline } from "node:stream";
 import { readFileSync, createReadStream, statSync } from "node:fs";
 import { join, extname, dirname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { archivePage,publicSummary,rss } from "./public-archive.mjs";
-import { openPublicMirror, pictureId } from "./public-mirror.mjs";
+import { archiveHistory, archivePage, publicSummary, rss } from "./public-archive.mjs";
+import { openPublicMirror, pictureId, picturePath } from "./public-mirror.mjs";
+import { siteOrigin as normalizeOrigin } from "./origin.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "static");
 const { getHome, subscribe, receive, images } = openPublicMirror(process.env.WHALE_PUBLIC_STATE, reply);
@@ -37,63 +40,58 @@ function assetUrl(name) {
 }
 function streamFile(res, f, type) {
   try {
-    if (!statSync(f).isFile()) return false;
+    const info = statSync(f);
+    if (!info.isFile()) return false;
     res.writeHead(200, {
       "Content-Type": type,
+      "Content-Length": info.size,
       "Cache-Control": "no-cache",
       "X-Content-Type-Options": "nosniff",
       ...(type === "image/svg+xml"
         ? { "Content-Security-Policy": "default-src 'none'; sandbox" }
         : {}),
     });
-    createReadStream(f).pipe(res);
+    if (res.req.method === "HEAD") res.end();
+    else pipeline(createReadStream(f),res,()=>{});
     return true;
   } catch {
     return false;
   }
 }
 const publicPort = Number(process.env.PORT || numbers.defaults.publicPort);
-const siteOrigin = process.env.WHALE_ORIGIN || `http://${links.defaults.loopback}:${publicPort}`;
+const siteOrigin = normalizeOrigin(process.env.WHALE_ORIGIN || `http://${links.defaults.loopback}:${publicPort}`);
 const mirrorPublic = process.env.WHALE_MIRROR_PUBLIC ? readFileSync(process.env.WHALE_MIRROR_PUBLIC) : null;
-const forwardPort = process.env.WHALE_FORWARD_PORT || (mirrorPublic ? String(numbers.defaults.relayPort) : "");
+const forwardPort = Number(process.env.WHALE_FORWARD_PORT || (mirrorPublic ? numbers.defaults.relayPort : 0));
+if (!Number.isInteger(forwardPort) || forwardPort<0 || forwardPort>65535) throw Error("WHALE_FORWARD_PORT 端口无效");
 createServer(async (req, res) => {
   try {
     const u = new URL(req.url, siteOrigin);
-    if (req.method === "GET" && u.pathname === routes.revisions) return subscribe(res);
+    const read = req.method === "GET" || req.method === "HEAD";
+    if (read && u.pathname === routes.revisions) return subscribe(res,u.searchParams.get("since"));
     if (u.pathname === routes.mirror && req.method === "POST") return await receive(req, res, mirrorPublic);
-    if (u.pathname === routes.homeData && req.method === "GET")
+    if (u.pathname === routes.homeData && read)
       return reply(
         res,
         200,
         "application/json; charset=utf-8",
         JSON.stringify(publicSummary(archivePage(getHome(),u.searchParams))),
       );
-    if(u.pathname===routes.feed && req.method==="GET") return reply(res,200,"application/rss+xml; charset=utf-8",rss(getHome(),siteOrigin));
-    if(u.pathname===routes.workHistory && req.method==="GET" && !u.searchParams.has("private")) {
-      const id=u.searchParams.get("id"),before=Number(u.searchParams.get("before"))||Number.MAX_SAFE_INTEGER,h=getHome();
-      if(u.searchParams.has("art")) {
-        const art=u.searchParams.get("art");
-        const work=h.art.some(a=>a.id===art) && h.series?.find(w=>h.history?.some(s=>s.work===w.id && s.art===art));
-        if(!work) return reply(res,200,"application/json","null");
-        const steps=h.history.filter(s=>s.work===work.id).sort((a,b)=>b.position-a.position);
-        const refs=new Set(steps.map(s=>s.evidence).filter(Boolean));
-        const days=h.posts.filter(p=>(p.evidence??[]).some(e=>refs.has(e))).slice(0,8).map(p=>p.day);
-        return reply(res,200,"application/json",JSON.stringify({...work,steps:steps.slice(0,32),days}));
-      }
-      const steps=h.series?.some(w=>w.id===id)?(h.history??[]).filter(s=>s.work===id && s.position<before).sort((a,b)=>b.position-a.position).slice(0,33):[];
-      return reply(res,200,"application/json",JSON.stringify({steps:steps.slice(0,32),more:steps.length>32}));
+    if(u.pathname===routes.feed && read) return reply(res,200,"application/rss+xml; charset=utf-8",rss(getHome(),siteOrigin));
+    if(u.pathname===routes.workHistory && read && !u.searchParams.has("private")) {
+      return reply(res, 200, "application/json; charset=utf-8", JSON.stringify(archiveHistory(getHome(), u.searchParams)));
     }
-    if (u.pathname.startsWith(routes.picture) && req.method === "GET") {
-      const id = u.pathname.slice(9);
+    if (u.pathname.startsWith(routes.picture) && read) {
+      const id = u.pathname.slice(routes.picture.length);
       if (
         pictureId.test(id) &&
         getHome().art.some((a) => a.id === id) &&
-        (streamFile(res, join(images, id + ".png"), "image/png") ||
-          streamFile(res, join(images, id + ".svg"), "image/svg+xml"))
+        (streamFile(res, picturePath(images, id, "png"), "image/png") ||
+          streamFile(res, picturePath(images, id, "svg"), "image/svg+xml"))
       )
         return;
+      return reply(res,404,"text/plain; charset=utf-8","找不到这幅画");
     }
-    if(u.pathname===routes.activityData && req.method==="GET") {
+    if(u.pathname===routes.activityData && read) {
       const item=activityById(getHome().activityArchive??getHome().activities??[],u.searchParams.get("id")??"");
       return reply(res,item?200:404,"application/json; charset=utf-8",JSON.stringify(item??{error:"没有这次公开活动"}));
     }
@@ -112,7 +110,7 @@ createServer(async (req, res) => {
       const request = proxyRequest(
         {
           hostname: links.defaults.loopback,
-          port: Number(forwardPort),
+          port: forwardPort,
           path: u.pathname + u.search,
           method: req.method,
           headers,
@@ -128,12 +126,14 @@ createServer(async (req, res) => {
           ])
             if (r.headers[k]) h[k] = r.headers[k];
           res.writeHead(r.statusCode, h);
-          r.pipe(res);
+          pipeline(r,res,()=>{});
         },
       );
       request.on("timeout", () => request.destroy());
       request.on("error", () => {
-        if (!res.headersSent)
+        if (res.destroyed) return;
+        if (res.headersSent) res.destroy();
+        else
           reply(
             res,
             503,
@@ -141,18 +141,17 @@ createServer(async (req, res) => {
             JSON.stringify({ error: "常驻端暂时离线，请稍后再试。" }),
           );
       });
+      req.on("error",()=>request.destroy());
+      res.on("close",()=>{if(!res.writableFinished) request.destroy();});
       req.pipe(request);
       return;
     }
     if(u.pathname.startsWith("/api/")) return reply(res,404,"application/json",'{"error":"入口不可用"}');
-    if(req.method!=="GET" && req.method!=="HEAD") return reply(res,405,"text/plain","Method not allowed");
-    const parts=u.pathname.split("/").filter(Boolean), slug=parts[0]??"home";
-    if(!extname(u.pathname) && !["internal","picture"].includes(slug)) {
-      const h=getHome(), pages=h.site?.pages??[{slug:"home"},{slug:"days"},{slug:"journal"},{slug:"gallery"}];
-      const page=pages.find(p=>p.slug===slug);
-      const entry=parts.length===2 && ((slug==="activity" && activityById(h.activityArchive??h.activities??[],parts[1])) ||
-        (slug==="journal" && h.posts.some(p=>p.day===parts[1])));
-      if(!(entry || (parts.length<=1 && (page || ["manage","preview"].includes(slug)) && u.pathname!=="/home")))
+    if(!read) return reply(res,405,"text/plain","Method not allowed");
+    const location=pageLocation(u.pathname), slug=location.page;
+    if((!extname(u.pathname) || slug==="activity") && !["internal","picture"].includes(slug)) {
+      const h=getHome();
+      if(!pageExists(location,h))
         return reply(res,404,"text/plain; charset=utf-8","找不到这个页面");
       return reply(
         res,
@@ -168,7 +167,9 @@ createServer(async (req, res) => {
     if (file.startsWith(root + sep) && type && streamFile(res, file, type))
       return;
     reply(res, 404, "text/plain; charset=utf-8", "找不到这个页面");
-  } catch {
+  } catch (error) {
+    if (error instanceof URIError && !res.headersSent)
+      return reply(res,400,"text/plain; charset=utf-8","页面地址格式有误");
     if (!res.headersSent)
       reply(
         res,

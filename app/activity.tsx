@@ -127,7 +127,7 @@ function GameReplay({ entry, initial }: { entry: GameActivity; initial?: number 
     </Stack>
   );
 }
-export function ActivityDetail({ item }: { item: PublicActivity }) {
+export function ActivityDetail({ item, labelled = false }: { item: PublicActivity; labelled?: boolean }) {
   const copy=useSiteCopy();
   const e = item.detail;
   if (!e) return <Paragraph tone="secondary">{copy.summaryOnly}</Paragraph>;
@@ -178,7 +178,7 @@ export function ActivityDetail({ item }: { item: PublicActivity }) {
           )}
         </>
       )}
-      {"description" in e && <Paragraph>{e.description}。</Paragraph>}
+      {"description" in e && (!labelled || e.description !== item.label) && <Paragraph>{e.description}</Paragraph>}
       {item.remark && <Paragraph className="personal-note">「{item.remark}」</Paragraph>}
     </Stack>
   );

@@ -183,7 +183,7 @@ export async function editSite(raw: unknown, now: number, home: (site?: Site) =>
     }
     case "publish": {
       site = validateSite(site);
-      if(audience==="resident")await checkPublicBindings(site);
+      await checkPublicBindings(site);
       if (JSON.stringify(site) === JSON.stringify(validateSite(await publishedSite()))) {
         result = { published: live, changed: false };
         break;
@@ -203,7 +203,7 @@ export async function editSite(raw: unknown, now: number, home: (site?: Site) =>
       const row = await one<{ document: string }>("SELECT document FROM site_editions WHERE id=?", id);
       if (!row && id !== "initial") throw Error(studioErrors.versionMissing);
       site = row ? validateSite(JSON.parse(row.document)) : structuredClone(defaultSite);
-      if(audience==="resident")await checkPublicBindings(site);
+      await checkPublicBindings(site);
       writes.push(save("live", id), save("draft", JSON.stringify(site)));
       result = { restored: id };
       break;

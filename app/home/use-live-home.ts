@@ -1,29 +1,43 @@
 import { routes } from "../../config/routes.ts";
 import { numbers } from "../../config/numbers";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { PublicHome } from "../../content/initial";
 import { fetchPublicPage } from "../../lib/fetch-public-page";
 
 export function useLiveHome(initial: PublicHome, page: string, search: string, live: boolean, renderedAt?: number) {
   const [home, setHome] = useState(initial),
     [now, setNow] = useState(() => renderedAt ?? Date.now());
+  const latest = useRef(initial);
   const refreshMs = numbers.read(home.config).refreshMs;
   useEffect(() => {
     setNow(Date.now());
+    if (page === "preview") return;
     const ctl = new AbortController();
-    let revision=initial.revision;
+    let loading = false, requested = false;
     async function refresh() {
+      if (ctl.signal.aborted || document.hidden) return;
       setNow(Date.now());
-      if (document.hidden || page === "preview") return;
-      try {
-        const data = await fetchPublicPage(new URLSearchParams(search),ctl.signal);
-        if (!ctl.signal.aborted && data.revision>=revision) {
-          revision=data.revision;
-          setHome(old=>old.revision===data.revision && (old.syncedAt??0)>(data.syncedAt??0)?old:data);
-        }
-      } catch {
-        /* Keep the last public copy, age it on the clock. */
+      if (loading) {
+        requested = true;
+        return;
       }
+      loading = true;
+      do {
+        requested = false;
+        try {
+          const data = await fetchPublicPage(new URLSearchParams(search), ctl.signal);
+          if (ctl.signal.aborted) return;
+          const previous = latest.current;
+          if (data.revision > previous.revision ||
+              (data.revision === previous.revision && (data.syncedAt ?? 0) >= (previous.syncedAt ?? 0))) {
+            latest.current = data;
+            setHome(data);
+          }
+        } catch {
+          // Keep the last public copy while the clock continues to age it.
+        }
+      } while (requested && !ctl.signal.aborted && !document.hidden);
+      loading = false;
     }
     let timer: ReturnType<typeof setTimeout>;
     function scheduleRefresh() {
@@ -33,17 +47,21 @@ export function useLiveHome(initial: PublicHome, page: string, search: string, l
       }, refreshMs - Date.now() % refreshMs);
     }
     scheduleRefresh();
-    const stream=live && page!=="preview" && typeof EventSource!=="undefined" ? new EventSource(routes.revisions) : null;
-    if(stream) stream.onmessage=message=>{if(Number(message.data)>revision) void refresh();};
-    window.addEventListener("online",refresh);
+    // A publication or withdrawal can change the public projection without a new actor turn.
+    const stream = live && typeof EventSource !== "undefined"
+      ? new EventSource(routes.revisions + "?since=" + (latest.current.syncedAt ?? 0)) : null;
+    if (stream) stream.onmessage = message => {
+      if (Number(message.data) >= latest.current.revision) void refresh();
+    };
+    window.addEventListener("online", refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       ctl.abort();
       stream?.close();
-      window.removeEventListener("online",refresh);
+      window.removeEventListener("online", refresh);
       clearTimeout(timer);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [page, search, live, initial.revision, refreshMs]);
+  }, [page, search, live, refreshMs]);
   return { home, now };
 }

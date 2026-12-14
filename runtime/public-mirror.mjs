@@ -1,4 +1,4 @@
-import { verify } from "node:crypto";
+import { createHash, verify } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { numbers } from "../config/numbers.ts";
@@ -6,7 +6,14 @@ import { publicOverrides } from "../config/registry.ts";
 import { firstState } from "../content/initial.ts";
 import { defaultSite } from "../content/site.ts";
 
-export const pictureId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+// Older saves have short IDs. Keep UUID paths compatible and map other IDs to
+// distinct, portable filenames even on case-insensitive filesystems.
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+export const pictureId = /^[\w-]{1,90}$/;
+export function picturePath(directory,id,extension) {
+  const name=uuid.test(id)?id:createHash("sha256").update(id).digest("hex");
+  return join(directory, name+"."+extension);
+}
 
 export function openPublicMirror(storage, reply) {
   mkdirSync(storage, { recursive: true, mode: 0o700 });
@@ -35,26 +42,27 @@ export function openPublicMirror(storage, reply) {
     return cached;
   }
 
-  function subscribe(res) {
-    const revision=getHome().revision;
+  function subscribe(res,since) {
+    const {revision,syncedAt}=getHome();
     res.writeHead(200,{"Content-Type":"text/event-stream","Cache-Control":"no-store","X-Accel-Buffering":"no"});
-    res.write(revisionEvent(revision));
+    if(res.req.method==="HEAD") return res.end();
+    res.write(since===String(syncedAt??0)?": connected\n\n":revisionEvent(revision));
     listeners.add(res);
     const heartbeat=setInterval(()=>res.write(": heartbeat\n\n"),30000);
     res.on("close",()=>{clearInterval(heartbeat);listeners.delete(res);});
   }
 
   function savePicture(drawing) {
-    if (!pictureId.test(drawing?.id)) return false;
+    if (typeof drawing?.id!=="string" || !pictureId.test(drawing.id)) return false;
     let file, data;
     if (typeof drawing.png === "string") {
       data = Buffer.from(drawing.png, "base64");
       if (data.toString("hex", 0, 8) !== "89504e470d0a1a0a") return false;
-      file = join(images, drawing.id + ".png");
+      file = picturePath(images, drawing.id, "png");
     } else {
       data = drawing.svg;
       if (typeof data !== "string" || !data.startsWith("<svg")) return false;
-      file = join(images, drawing.id + ".svg");
+      file = picturePath(images, drawing.id, "svg");
     }
     writeFileSync(file + ".tmp", data, { mode: 0o600 });
     renameSync(file + ".tmp", file);
@@ -89,7 +97,10 @@ export function openPublicMirror(storage, reply) {
       )
     )
       return reply(res, 403, "text/plain", "Forbidden");
-    const data = JSON.parse(raw);
+    let data;
+    try { data = JSON.parse(raw); }
+    catch { return reply(res,400,"text/plain","Invalid"); }
+    if (!data || typeof data !== "object") return reply(res,400,"text/plain","Invalid");
     if(data.heartbeat) {
       const old=existsSync(snapshot)?getHome():null;
       if(!old || data.heartbeat.revision!==old.revision || ["posts","art","history","activities"].some(k=>old.cursors?.[k]!==data.heartbeat.cursors?.[k]))
@@ -109,30 +120,45 @@ export function openPublicMirror(storage, reply) {
       !Array.isArray(data.home.room) ||
       !Array.isArray(data.home.posts) ||
       !Array.isArray(data.home.art) ||
-      !data.home.art.every((a) => pictureId.test(a.id))
+      !data.home.art.every((a) => typeof a?.id==="string" && pictureId.test(a.id))
     )
       return reply(res, 400, "text/plain", "Invalid");
-    if (existsSync(snapshot) && data.home.revision < getHome().revision)
+    if (existsSync(snapshot) && (data.home.revision < getHome().revision ||
+        (data.home.revision === getHome().revision && Number(ts) < getHome().syncedAt)))
       return reply(res, 409, "text/plain", "Older public revision");
     if(data.transfer && !/^[a-f0-9]{32}$/.test(data.transfer)) return reply(res,400,"text/plain","Invalid transfer");
     const staged=data.transfer && existsSync(staging)?JSON.parse(readFileSync(staging,"utf8")):null;
+    if (data.transfer && !data.more && staged?.transfer!==data.transfer)
+      return reply(res,200,"application/json",'{"reset":true}');
+    // Fresh archive rows arrive in ascending publication order, recent rows in
+    // descending order. Newer publications win ties on the same millisecond.
+    const incoming = [...(data.home.activityArchive ?? [])].reverse();
     if(data.base) {
       const old=staged && staged.transfer===data.transfer?staged.home:existsSync(snapshot)?getHome():null;
       if(!old || old.revision!==data.base.revision || ["posts","art","history","activities"].some(k=>old.cursors?.[k]!==data.base.cursors?.[k]))
         return reply(res,200,"application/json",'{"reset":true}');
-      for(const [field,key] of [["posts","day"],["art","id"],["history","id"],["activityArchive","id"]]) {
+      for(const [field,key] of [["posts","day"],["art","id"],["history","id"]]) {
         const rows=new Map((old[field]??[]).map(x=>[x[key],x]));
         for(const x of data.home[field]??[]) rows.set(x[key],x);
         data.home[field]=[...rows.values()];
       }
+      data.home.activityArchive=old.activityArchive??old.activities??[];
+    } else if (data.home.activityArchive) {
+      data.home.activityArchive=[];
     }
     if(data.home.activityArchive) {
-      const rows=new Map(data.home.activityArchive.map(a=>[a.id,a]));
-      for(const a of data.home.activities??[]) rows.set(a.id,a);
+      const rows=new Map();
+      for(const a of [...(data.home.activities??[]),...incoming,...data.home.activityArchive])
+        if (!rows.has(a.id)) rows.set(a.id,a);
       data.home.activityArchive=[...rows.values()].sort((a,b)=>b.made-a.made);
     }
+    // An incremental merge cannot infer a deletion or a newly hidden entry.
+    // Refuse to promote that staging copy, then rebuild it from cursor zero.
+    if (!data.more && data.expectedActivities!==undefined &&
+        data.expectedActivities!==data.home.activityArchive?.length)
+      return reply(res,200,"application/json",'{"reset":true}');
     data.home.posts.sort((a,b)=>b.day.localeCompare(a.day));
-    data.home.art.sort((a,b)=>b.made-a.made || b.id.localeCompare(a.id));
+    data.home.art.sort((a,b)=>b.made-a.made || (a.id<b.id?1:a.id>b.id?-1:0));
     data.home.config=publicOverrides(data.home.config);
     data.home.syncedAt=Number(ts);
     for (const picture of data.drawings ?? []) {
@@ -143,7 +169,7 @@ export function openPublicMirror(storage, reply) {
         return reply(res, 400, "text/plain", "Invalid");
     }
     const missing = data.home.art.map((a) => a.id).filter(
-      (id) => !existsSync(join(images, id + ".png")) && !existsSync(join(images, id + ".svg")),
+      (id) => !existsSync(picturePath(images,id,"png")) && !existsSync(picturePath(images,id,"svg")),
     );
     if (missing.length)
       return reply(res, 200, "application/json", JSON.stringify({ missing }));

@@ -230,21 +230,27 @@ async function project(rows: Row[], preference: Visibility, overrides?: State["c
         delete move.origin;
       }
     }
-  const drawingIds=result.filter(a=>a.detail?.kind==="draw").map(a=>a.id);
+  const drawingIds=result.filter(a=>a.kind==="draw").map(a=>a.id);
   if (drawingIds.length) {
-    const paintings=await all<{id:string;art:string;title:string}>(`SELECT a.id,min(d.id) AS art,min(d.title) AS title
-      FROM activities a JOIN art_jobs j ON j.peer IS NULL AND j.scope='public' AND j.state='done'
+    const paintings=await all<{id:string;state:string;art:string|null;title:string|null}>(`SELECT a.id,min(j.state) AS state,min(d.id) AS art,min(d.title) AS title
+      FROM activities a JOIN art_jobs j ON j.peer IS NULL AND j.scope='public'
         AND (j.id=a.id OR (j.made=a.made AND NOT EXISTS(SELECT 1 FROM art_jobs exact WHERE exact.id=a.id)
           AND (SELECT count(*) FROM art_jobs same WHERE same.made=a.made AND same.scope='public' AND same.peer IS NULL)=1
           AND (SELECT count(*) FROM activities same WHERE same.made=a.made AND (same.detail#>>'{detail,kind}')='draw')=1))
       JOIN works w ON w.id=j.work AND w.scope='public' AND w.state<>'hidden'
-      JOIN visible_drawings d ON d.id=j.art AND d.scope='public'
+      LEFT JOIN visible_drawings d ON d.id=j.art AND d.scope='public' AND j.state='done'
       WHERE a.id IN (SELECT value FROM jsonb_array_elements_text(?::jsonb))
       GROUP BY a.id HAVING count(*)=1`,JSON.stringify(drawingIds));
     const byId=new Map(paintings.map(p=>[p.id,p]));
+    const labels:Record<string,string>={done:"完成了一幅画。",failed:"这次画稿未能完成。",paused:"暂时搁下了画稿。",cancelled:"取消了这次绘画。"};
     for (const a of result) {
       const p=byId.get(a.id);
-      if (p && a.detail?.kind==="draw") { a.detail.title=p.title; a.detail.art=p.art; }
+      if(!p) continue;
+      a.label=labels[p.state]??a.label;
+      if(a.detail?.kind==="draw") {
+        a.detail.description=a.label;
+        if(p.title && p.art) { a.detail.title=p.title; a.detail.art=p.art; }
+      }
     }
   }
   return result;

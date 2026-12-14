@@ -20,6 +20,7 @@ export async function runQQ(send, signal) {
   while (!signal.aborted) {
     try {
       await record("requesting_gateway");
+      if(signal.aborted) break;
       const transport = await send({ action: "gateway" }),
         gateway = new URL(transport.url);
       if (
@@ -28,27 +29,41 @@ export async function runQQ(send, signal) {
       )
         throw Error("不受支持的 QQ 网关");
       await record("connecting");
+      if(signal.aborted) break;
       await new Promise((resolve) => {
-        const ws = new WebSocket(gateway),
-          stop = () => ws.close(),
-          heartbeat = () => ws.send(JSON.stringify({ op: 1, d: sequence }));
-        let timer,
+        const ws = new WebSocket(gateway);
+        let timer, readyUpdate,
+          closing=false,
+          failed=false,
           pending = Promise.resolve(),
           acked = true;
+        const stop=()=>{
+          if(closing) return;
+          closing=true;
+          clearInterval(timer);
+          ws.close();
+        };
+        const heartbeat=()=>{
+          if(closing) return;
+          try { ws.send(JSON.stringify({op:1,d:sequence})); }
+          catch { stop(); }
+        };
         signal.addEventListener("abort", stop, { once: true });
         ws.onmessage = (e) => {
+          if(closing) return;
           let frame;
           try {
             frame = JSON.parse(String(e.data));
+            if(!Number.isInteger(frame?.op)) return stop();
           } catch {
-            ws.close();
+            stop();
             return;
           }
           // Voice recognition can span heartbeat intervals. Keep dispatches ordered
           // while answering the transport independently of a slow attachment.
           if (frame.op === 11) {
             acked = true;
-            if (session) void ready();
+            if (session && !readyUpdate) readyUpdate=ready().finally(()=>{readyUpdate=undefined;});
             return;
           }
           if (frame.op === 1) {
@@ -57,9 +72,11 @@ export async function runQQ(send, signal) {
           }
           pending = pending
             .then(async () => {
+              if(failed) return;
               switch (frame.op) {
                 case 10:
                   await record("identifying");
+                  if(closing) return;
                   ws.send(
                     JSON.stringify(
                       session
@@ -86,24 +103,27 @@ export async function runQQ(send, signal) {
                           },
                     ),
                   );
+                  clearInterval(timer);
                   timer = setInterval(
                     () => {
                       if (!acked) {
-                        ws.close();
+                        stop();
                         return;
                       }
                       acked = false;
                       heartbeat();
                     },
-                    Math.max(1000, frame.d.heartbeat_interval),
+                    Math.max(1000, Number(frame.d.heartbeat_interval) || 30000),
                   );
                   break;
                 case 0:
-                  if (frame.t === "READY" || frame.t === "RESUMED")
+                  if (frame.t === "READY" || frame.t === "RESUMED") {
                     await ready();
+                    backoff = 2500;
+                  }
                   if (frame.t === "READY") {
                     session = frame.d.session_id;
-                    backoff = 2500;
+                    sequence = null;
                   }
                   if (frame.t === "C2C_MESSAGE_CREATE" || frame.t === "C2C_MESSAGE_RECALL")
                     await send({ action: "event", event: frame });
@@ -114,26 +134,34 @@ export async function runQQ(send, signal) {
                     sequence = null;
                     session = null;
                   }
-                  ws.close();
+                  failed=true;
+                  stop();
                   break;
                 case 7:
-                  ws.close();
+                  failed=true;
+                  stop();
                   break;
               }
             })
-            .catch(() => ws.close());
+            .catch(() => {
+              // Keep the last committed sequence. Later frames must be replayed in order.
+              failed=true;
+              stop();
+            });
         };
-        ws.onclose = (event) => {
-          void record("closed", event.code);
+        ws.onclose = async (event) => {
+          closing=true;
+          clearInterval(timer);
+          signal.removeEventListener("abort", stop);
+          await Promise.all([pending,readyUpdate]);
+          await record("closed", event.code);
           if ([4006, 4007, 4009, 4900].includes(event.code)) {
             session = null;
             sequence = null;
           }
-          clearInterval(timer);
-          signal.removeEventListener("abort", stop);
           resolve();
         };
-        ws.onerror = () => ws.close();
+        ws.onerror = stop;
       });
     } catch (e) {
       await record(

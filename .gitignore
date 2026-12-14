@@ -55,6 +55,7 @@
 !/app/home/room-scene.tsx
 !/app/home/time.ts
 !/app/home/page-blocks.tsx
+!/app/home/archive.tsx
 !/app/home/use-live-home.ts
 
 # 业务逻辑、数据库模型和 Worker 入口
@@ -218,6 +219,7 @@
 # 初始内容、角色素材和网站静态资源
 !/content/
 !/content/activity.ts
+!/content/archive.ts
 !/content/initial.ts
 !/content/resident-reference.webp
 !/content/site.ts
@@ -264,6 +266,7 @@
 !/runtime/build.mjs
 !/runtime/embed.py
 !/runtime/embedding.mjs
+!/runtime/origin.mjs
 !/runtime/mac-credentials.mjs
 !/runtime/public-archive.mjs
 !/runtime/qq-codec.mjs

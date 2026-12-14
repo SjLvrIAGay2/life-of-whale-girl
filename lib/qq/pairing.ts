@@ -1,8 +1,8 @@
 import { numbers } from "../../config/numbers.ts";
 import { qqHelp } from "../../config/tool-guides/qq";
-import { env, waitUntil } from "cloudflare:workers";
+import { env } from "cloudflare:workers";
 import { createHash, randomBytes } from "node:crypto";
-import { batch, one, stmt } from "../../db/connection";
+import { background, batch, one, stmt } from "../../db/connection";
 import { deliverQQ } from "./delivery";
 
 export async function issuePair() {
@@ -52,7 +52,7 @@ export async function pairFriend(peer: string, id: string, code: string) {
           pair.value,
         ),
       ]);
-      if(env.WHALE_SELF_HOSTED!=="1") waitUntil(deliverQQ());
+      if(env.WHALE_SELF_HOSTED!=="1") background(deliverQQ());
     }
   }
 }

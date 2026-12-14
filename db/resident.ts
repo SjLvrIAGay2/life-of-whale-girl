@@ -4,8 +4,9 @@ import type { Overrides } from "../config/options";
 import { dayOf, firstState, residentId, type State } from "../content/initial";
 import { batch, one, stmt, transaction } from "./connection";
 
+const read = () => one<{ state: string; revision: number }>("SELECT state,revision FROM resident WHERE id=?", residentId);
+
 export async function house(now = Date.now()) {
-  const read = () => one<{state:string;revision:number}>("SELECT state,revision FROM resident WHERE id=?",residentId);
   let row = await read();
   if (!row) {
     await stmt("INSERT INTO resident(id,state,revision) VALUES (?,?,0) ON CONFLICT DO NOTHING",residentId,JSON.stringify(firstState(now))).run();
@@ -19,6 +20,21 @@ export async function house(now = Date.now()) {
     state = JSON.parse(row!.state);
   }
   return {state,revision:row!.revision};
+}
+
+// A public response must see one committed combination of preferences, room,
+// activity details and works. Initialization is the only path that needs a write.
+export async function houseSnapshot<T>(project: (snapshot: Awaited<ReturnType<typeof house>>) => Promise<T>) {
+  const result = await transaction(async () => {
+    const row = await read();
+    if (!row) return;
+    const state: State = JSON.parse(row.state);
+    if (state.cabinIdVersion !== 2) return;
+    return { value: await project({ state, revision: row.revision }) };
+  }, true);
+  if (result) return result.value;
+  await house();
+  return transaction(async () => project(await house()), true);
 }
 export async function currentOverrides(): Promise<Overrides | undefined> {
   const row = await one<{config: string | null}>("SELECT (state::jsonb#>'{config}') AS config FROM resident WHERE id=?", residentId);

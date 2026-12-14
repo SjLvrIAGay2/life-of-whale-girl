@@ -167,9 +167,10 @@ async function beginPassage(t:Acting,book:Pick<Book,"id"|"title"|"source"|"scope
   };
   t.state.nextAt = until;
   // A bookmark lookup or a QQ notification does not create a second public reading activity.
+  const visibility = book.scope === "public" ? (t.state.sharing ?? "detail") : "hidden";
   const activity =
     t.state.currentActivity &&
-    (await one<{ detail: string }>("SELECT detail FROM activities WHERE id=?", t.state.currentActivity));
+    (await one<{ detail: string }>("SELECT detail FROM activities WHERE id=? AND visibility=?", t.state.currentActivity,visibility));
   if (activity && JSON.parse(activity.detail).readingTarget === id)
     t.writes.push(stmt("UPDATE activities SET until=? WHERE id=?", until, t.state.currentActivity));
   else
@@ -182,7 +183,7 @@ async function beginPassage(t:Acting,book:Pick<Book,"id"|"title"|"source"|"scope
         level: "title",
         items: [{ id, title: book.title, url: book.source, body: "" }],
       },
-      book.scope === "public" ? (t.state.sharing ?? "detail") : "hidden",
+      visibility,
       undefined,
       id,
     );
@@ -206,13 +207,14 @@ export async function finishReading(t: Acting) {
         `UPDATE activities SET detail=jsonb_set(jsonb_set(jsonb_set(jsonb_set(detail,
     '{detail,level}',to_jsonb(?::text)),'{detail,items,0,body}',to_jsonb(?::text)),
     '{detail,offset}',to_jsonb(?::integer)),'{detail,coverage}',to_jsonb(?::text))
-    WHERE id=? AND (detail::jsonb#>>'{readingTarget}')=?`,
+    WHERE id=? AND detail->>'readingTarget'=? AND visibility=?`,
         row.level,
         row.body,
         p.part,
         "第 " + p.part + " 段末",
         t.state.currentActivity,
         p.book,
+        p.scope === "public" ? (t.state.sharing ?? "detail") : "hidden",
       ),
     );
   return {

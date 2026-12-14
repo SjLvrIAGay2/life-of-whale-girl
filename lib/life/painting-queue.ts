@@ -3,7 +3,7 @@ import { texts } from "../../config/texts";
 import { drawingReview } from "../../config/prompts/tasks";
 import { numbers } from "../../config/numbers";
 import { residentId } from "../../content/initial";
-import { batch, one, stmt, transaction } from "../../db/connection";
+import { batch, db, one, stmt, transaction } from "../../db/connection";
 import { house } from "../../db/resident";
 import { think } from "../model";
 import { drawImage, DrawingRequestError } from "../atelier";
@@ -94,6 +94,12 @@ type ArtJob = { id: string; scope: string; work: string; idea: string; style: st
 const transportRetryKey = "art-transport-retry-at";
 const offlineBackoffMinutes = [5, 15, 30];
 const offline = (detail?: string | null) => /^(ECONNREFUSED|ECONNRESET|ENETUNREACH|EHOSTUNREACH|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|TimeoutError|UND_ERR_(CONNECT_TIMEOUT|HEADERS_TIMEOUT|BODY_TIMEOUT|SOCKET))$/.test(detail ?? "");
+// Drawing results are joined when a diary entry is read. Publish the new cursor
+// even when the original request has already left the recent activities list.
+function publishDrawing(id:string) {
+  return stmt("UPDATE activities SET detail=detail WHERE id=? AND visibility<>'hidden' AND detail#>>'{detail,kind}'='draw'",id);
+}
+
 export function drawingStatus(state: string, detail?: string | null) {
   if (offline(detail) && (state === "failed" || state === "pending"))
     return state === "pending" ? "画具暂时连不上，画稿要求已保留，小屋会稍后重试。"
@@ -162,12 +168,14 @@ export async function queuePainting(
   if (baseArt) t.writes.push(stmt("INSERT INTO channel_state VALUES(?,?)", "art-base/" + id, baseArt));
   return { id, workId, existing: false, waiting };
 }
-let painting: Promise<string> | undefined;
+const paintings = new WeakMap<ReturnType<typeof db>, Promise<string>>();
 export function processPainting(now = Date.now()) {
-  if (!painting)
-    painting = runPainting(now).finally(() => {
-      painting = undefined;
-    });
+  const pool = db();
+  let painting = paintings.get(pool);
+  if (!painting) {
+    painting = runPainting(now).finally(() => paintings.delete(pool));
+    paintings.set(pool, painting);
+  }
   return painting;
 }
 async function runPainting(now: number) {
@@ -210,10 +218,13 @@ async function runPainting(now: number) {
       if (disconnected) await stmt(`INSERT INTO channel_state(id,value) VALUES(?,?)
         ON CONFLICT(id) DO UPDATE SET value=greatest(channel_state.value::bigint,excluded.value::bigint)::text`,
         transportRetryKey, String(retryAt)).run();
-      if (status === "failed")
+      if (status === "failed") {
+        if((await publishDrawing(job.id).run()).changes)
+          await stmt("UPDATE resident SET revision=revision+1 WHERE id=?",residentId).run();
         await stmt(`INSERT INTO life_events(id,kind,ref,scope,at,detail)
           VALUES(?,'drawing',?,?,?,?) ON CONFLICT DO NOTHING`,
           "drawing/" + job.id + "/failed", job.id, job.scope, at, disconnected ? "unavailable" : "failed").run();
+      }
       return status;
     });
   }
@@ -224,12 +235,15 @@ async function runPainting(now: number) {
     if (!owned) return "cancelled";
     if (base && !await one("SELECT 1 FROM visible_drawings WHERE id=? AND scope IN ('public',?)",base.value,job.scope)) {
       await stmt("UPDATE art_jobs SET state='cancelled',lease=NULL WHERE id=?",job.id).run();
+      if((await publishDrawing(job.id).run()).changes)
+        await stmt("UPDATE resident SET revision=revision+1 WHERE id=?",residentId).run();
       return "cancelled";
     }
     await batch([
       stmt("UPDATE resident SET revision=revision+1 WHERE id=?", residentId),
       ...t.writes,
       stmt("UPDATE art_jobs SET state='done',art=?,due=?,lease=NULL,detail='' WHERE id=?", art, t.now, job.id),
+      publishDrawing(job.id),
       stmt("UPDATE works SET state='done',next='',updated=? WHERE id=?", t.now, job.work),
       stmt("INSERT INTO life_events(id,kind,ref,scope,at,detail) VALUES(?,'drawing',?,?,?,'done')",
         "drawing/" + job.id + "/done", job.id, job.scope, t.now),

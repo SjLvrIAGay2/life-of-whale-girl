@@ -1,4 +1,5 @@
 import { routes } from "../config/routes.ts";
+import { withRequestDatabase } from "../db/connection";
 import handler from "vinext/server/fetch-handler";
 function migrationOrigin(value?: string) {
   if (!value) return;
@@ -31,6 +32,6 @@ export default {
         { status: 410, headers: { "Cache-Control": "no-store" } },
       );
     }
-    return handler.fetch(req, bindings, ctx);
+    return withRequestDatabase(async () => handler.fetch(req, bindings, ctx));
   },
 };

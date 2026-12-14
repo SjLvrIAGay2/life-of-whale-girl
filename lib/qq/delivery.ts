@@ -61,18 +61,20 @@ export async function recoverQQDeliveries() {
   ]);
 }
 export async function deliverQQ(now=Date.now()) {
-  const rows = await all<ChatLine & { attempts: number }>(
-    "SELECT m.*,COALESCE(d.attempt,0) AS attempts" + qqQueue + " AND COALESCE(d.next_try,0)<=? ORDER BY m.made,m.ordinal LIMIT 3", now,
+  const rows = await all<ChatLine>(
+    "SELECT m.*" + qqQueue + " AND COALESCE(d.next_try,0)<=? ORDER BY m.made,m.ordinal LIMIT 3", now,
   );
   let events=0;
   for (const m of rows) {
     const token=crypto.randomUUID();
-    const claimed = await stmt(
+    const claimed = await one<{ attempt: number }>(
       `INSERT INTO deliveries(id,state,attempt,token) VALUES(?,'preparing',1,?)
-       ON CONFLICT(id) DO UPDATE SET state='preparing',attempt=deliveries.attempt+1,token=excluded.token WHERE deliveries.state='retry' AND deliveries.attempt<3`,
-      m.id,token,
-    ).run();
-    if (!claimed.changes) continue;
+       ON CONFLICT(id) DO UPDATE SET state='preparing',attempt=deliveries.attempt+1,token=excluded.token
+       WHERE deliveries.state='retry' AND deliveries.attempt<3 AND COALESCE(deliveries.next_try,0)<=?
+       RETURNING attempt`,
+      m.id,token,now,
+    );
+    if (!claimed) continue;
     let status = "retry";
     let sentIndex: string | undefined;
     const started=Date.now();
@@ -157,12 +159,18 @@ export async function deliverQQ(now=Date.now()) {
         return permitsQQOpener(m,at);
       };
       const send = async () => {
-        if (!await sendable()) return "suppressed";
-        const fence=await stmt(`UPDATE deliveries d SET state='sending' FROM messages m WHERE d.id=? AND d.token=?
-          AND d.state IN ('preparing','sending') AND m.id=d.id AND m.withheld=0 AND m.withdrawn=0 AND NOT EXISTS(
-            SELECT 1 FROM outgoing_sources o JOIN sources s ON s.id=o.source_id WHERE o.message_id=m.id AND
-              (s.status<>'active' OR s.version<>o.source_version))`,m.id,token).run();
-        if (!fence.changes) return "suppressed";
+        const authorized=await transaction(async()=>{
+          if (!await sendable()) return false;
+          if(m.voice && payload.media && voicePreference(await contactPreferences(await identityFor(m.peer)),now+Math.max(0,Date.now()-started))==="text") {
+            delete payload.media;payload.msg_type=0;payload.content=m.body;
+          }
+          const fence=await stmt(`UPDATE deliveries d SET state='sending' FROM messages m WHERE d.id=? AND d.token=?
+            AND d.state IN ('preparing','sending') AND m.id=d.id AND m.withheld=0 AND m.withdrawn=0 AND NOT EXISTS(
+              SELECT 1 FROM outgoing_sources o JOIN sources s ON s.id=o.source_id WHERE o.message_id=m.id AND
+                (s.status<>'active' OR s.version<>o.source_version))`,m.id,token).run();
+          return fence.changes>0;
+        });
+        if(!authorized) return "suppressed";
         status = "unknown";
         httpStatus=undefined; code=undefined;
         const r = await fetch(base + "/messages", {method:"POST",headers,body:JSON.stringify(payload),signal:AbortSignal.timeout(10000)});
@@ -176,9 +184,6 @@ export async function deliverQQ(now=Date.now()) {
         }
         return r.status===429 ? "retry" : r.status>=500 ? "unknown" : "rejected";
       };
-      if(m.voice && payload.media && voicePreference(await contactPreferences(await identityFor(m.peer)),now+Math.max(0,Date.now()-started))==="text") {
-        delete payload.media;payload.msg_type=0;payload.content=m.body;
-      }
       sending=Date.now();
       // Retry only an explicitly refused reference or media format. An ambiguous POST is never repeated.
       for (;;) {
@@ -200,8 +205,8 @@ export async function deliverQQ(now=Date.now()) {
         else status="unknown";
       }
       if (status!=="sent") {
-        const finalState=status==="retry" && m.attempts>=2 ? "failed" : status;
-        const next=finalState==="retry"?Date.now()+5000*(m.attempts+1):0;
+        const finalState=status==="retry" && claimed.attempt>=3 ? "failed" : status;
+        const next=finalState==="retry"?Date.now()+5000*claimed.attempt:0;
         const writes=[stmt("UPDATE deliveries SET state=?,next_try=?,token=NULL WHERE id=? AND token=?",finalState,next,m.id,token)];
         if (finalState!=="retry") writes.push(deliveryEvent(m.id,finalState,Date.now()));
         const saved=await batch(writes);
@@ -209,7 +214,7 @@ export async function deliverQQ(now=Date.now()) {
       }
       await stmt("INSERT INTO channel_state VALUES(?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value","delivery-time/"+m.id,
         JSON.stringify({preparation:Math.max(0,(sending||Date.now())-started),transport:sending?Math.max(0,Date.now()-sending):null,
-          attempt:m.attempts+1,httpStatus,code,mode:withReference?"reply":"proactive"})).run();
+          attempt:claimed.attempt,httpStatus,code,mode:withReference?"reply":"proactive"})).run();
     }
   }
   return events;

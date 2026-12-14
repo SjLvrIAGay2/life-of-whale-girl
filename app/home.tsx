@@ -6,6 +6,7 @@ import { texts } from "../config/texts";
 import { links } from "../config/links";
 import type { PublicHome } from "../content/initial";
 import { activityTime } from "../content/activity";
+import { archiveFilters } from "../content/archive";
 import { defaultSite, type Site } from "../content/site";
 import { ActivityDetail } from "./activity";
 import { StudioPanel } from "./panels";
@@ -49,12 +50,14 @@ export function Home({
   const site = home.site ?? defaultSite,
     item = page === "activity" ? home.activities?.find((a) => a.id === day) : undefined;
   const current = site.pages.find((p) => p.slug === page);
-  const params = new URLSearchParams(search),
-    offset = Math.max(0, Number(params.get("offset")) || 0);
+  const params = new URLSearchParams(search);
+  const { offset } = archiveFilters(params);
   const turnPage = (n: number) => {
     const q = new URLSearchParams(params);
-    q.set("offset", String(n));
-    return href(page) + "?" + q;
+    q.delete("archive");
+    if (n) q.set("offset", String(n));
+    else q.delete("offset");
+    return href(page) + (q.size ? "?" + q : "");
   };
   const theme = site.theme;
   return (
@@ -111,15 +114,16 @@ export function Home({
                       {moment(item.made)} · {activityTime(item, home.currentActivity, home.syncedAt, now, home.config)}
                     </Text>
                     <Title level={1}>{item.label}</Title>
-                    <ActivityDetail item={item} />
+                    <ActivityDetail item={item} labelled />
                   </>
                 ) : (
                   <Title level={2}>{copy.missingActivity}</Title>
                 )}
               </Stack>
-            ) : page === "journal" && day && home.posts[0] ? (
+            ) : page === "journal" && day ? (
               <Stack gap="5" className="detail-page">
                 <Link href={destinations.home}>{copy.returnHome}</Link>
+                {home.posts[0]?.day === day ? <>
                 <Title level={1}>{home.posts[0].day}</Title>
                 <Paragraph className="excerpt">{home.posts[0].body}</Paragraph>
                 {home.posts[0].sources.map((s, i) => (
@@ -127,10 +131,11 @@ export function Home({
                     {s.name}
                   </Link>
                 ))}
+                </> : <Title level={2}>{copy.missingPage}</Title>}
               </Stack>
             ) : current ? (
               <>
-                <PageBlocks blocks={current.blocks} home={home} site={site} now={now} full={page !== "home"} />
+                <PageBlocks blocks={current.blocks} home={home} site={site} now={now} search={search} full={page !== "home"} />
                 {["journal", "gallery", "days"].includes(page) && !day && (
                   <Flex gap="4" className="pager">
                     {offset > 0 && <Link href={turnPage(Math.max(offset - n.archivePageSize, 0))}>{copy.prevPage}</Link>}

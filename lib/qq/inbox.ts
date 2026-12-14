@@ -1,6 +1,6 @@
 import { qqHelp } from "../../config/tool-guides/qq";
-import { env, waitUntil } from "cloudflare:workers";
-import { batch, one, stmt, transaction } from "../../db/connection";
+import { env } from "cloudflare:workers";
+import { background, batch, one, stmt, transaction } from "../../db/connection";
 import { hearQQVoice, isQQVoice, type QQAudio } from "../qq-voice";
 import { identityFor, messageReceiptWrites } from "../conversation";
 import { imageWrites, isQQImage, maxImages, qqImages } from "../chat-images";
@@ -98,15 +98,15 @@ export async function acceptQQ(x: any) {
         );
         const current=await qqImages(attachments);
         const quoted=quotedText?await qqImages(x.d.msg_elements?.[0]?.attachments,maxImages-current.length):[];
-        const added = await transaction(async () => {
+        const result = await transaction(async () => {
           const added = await insert.run();
           if (added.changes && quotedRef) {
             const blocked=await stmt(`UPDATE messages SET quoted_text=NULL,withheld=1,reviewed=1,handled_at=?
               WHERE id=? AND EXISTS(SELECT 1 FROM messages q WHERE q.peer=? AND q.withheld=1 AND
                 (q.qq_index=? OR q.id IN (?, 'qq:'||?)))`,receivedAt,"qq:"+id,peer,quotedRef,quotedRef,quotedRef).run();
-            if (blocked.changes) return {changes:0};
+            if (blocked.changes) return;
           }
-          if (!added.changes) return added;
+          if (!added.changes) return;
           await batch([...imageWrites("qq:"+id,current),...imageWrites("qq:"+id,quoted,true),...receipts]);
           const preference=!voice && qqPreferences(body);
           if (preference) {
@@ -120,32 +120,32 @@ export async function acceptQQ(x: any) {
                 "preference-"+id,peer,receivedAt,message,"qq:"+id,"preference-"+id).run();
             }
           }
-          return added;
-        });
-        if(added.changes && !voice && /^(?:QQ\s*)?(?:帮助|互动说明|使用说明)$/i.test(body.trim())) {
-          await batch([
-            stmt("UPDATE messages SET handled_at=?,reviewed=1 WHERE id=? AND withheld=0",receivedAt,"qq:"+id),
-            stmt(`INSERT INTO messages(id,peer,made,side,body,reply_to,batch_id)
-              SELECT ?,?,?,'out',?,?,? WHERE EXISTS(SELECT 1 FROM messages WHERE id=? AND withheld=0) ON CONFLICT DO NOTHING`,
-              "help-"+id,peer,receivedAt,qqHelp,"qq:"+id,"help-"+id,"qq:"+id),
-          ]);
-          if(env.WHALE_SELF_HOSTED!=="1") waitUntil(deliverQQ());
-          return;
-        }
-        const correction=!voice && body.match(/^(记错人了|以后别再提|现在变了)[：:\s]*(.*)$/);
-        if(added.changes && quotedRef && correction && (correction[1]!=="现在变了" || correction[2].trim())) {
-          const original=await one<{id:string}>("SELECT id FROM messages WHERE peer=? AND (qq_index=? OR id='qq:'||?) AND id<>? LIMIT 1",peer,quotedRef,quotedRef,"qq:"+id);
-          const result=original && await correctConversation(await identityFor(peer),peer,original.id,correction[1]==="现在变了"?"changed":correction[1]==="记错人了"?"wrong":"avoid",correction[2].trim().slice(0,240),receivedAt,"qq:"+id);
-          if(result) {
-            await stmt("UPDATE messages SET handled_at=?,reviewed=1,withheld=? WHERE id=?",receivedAt,correction[1]==="现在变了" && result!== "ambiguous"?0:1,"qq:"+id).run();
-            await stmt("INSERT INTO messages(id,peer,made,side,body,reply_to,batch_id) VALUES(?,?,?,'out',?,?,?) ON CONFLICT DO NOTHING","correct-"+id,peer,receivedAt,
-              result==="ambiguous"?"这条消息里记下了几件事。再引用一次，用「记错人了 记忆原话」指出要改的那一件吧。":"好的，我改好了。","qq:"+id,"correct-"+id).run();
-            if(env.WHALE_SELF_HOSTED!=="1") waitUntil(deliverQQ());
-            return;
+          if(!voice && /^(?:QQ\s*)?(?:帮助|互动说明|使用说明)$/i.test(body.trim())) {
+            await batch([
+              stmt("UPDATE messages SET handled_at=?,reviewed=1 WHERE id=? AND withheld=0",receivedAt,"qq:"+id),
+              stmt(`INSERT INTO messages(id,peer,made,side,body,reply_to,batch_id)
+                SELECT ?,?,?,'out',?,?,? WHERE EXISTS(SELECT 1 FROM messages WHERE id=? AND withheld=0) ON CONFLICT DO NOTHING`,
+                "help-"+id,peer,receivedAt,qqHelp,"qq:"+id,"help-"+id,"qq:"+id),
+            ]);
+            return "handled";
           }
+          const correction=!voice && body.match(/^(记错人了|以后别再提|现在变了)[：:\s]*(.*)$/);
+          if(quotedRef && correction && (correction[1]!=="现在变了" || correction[2].trim())) {
+            const original=await one<{id:string}>("SELECT id FROM messages WHERE peer=? AND (qq_index=? OR id='qq:'||?) AND id<>? LIMIT 1",peer,quotedRef,quotedRef,"qq:"+id);
+            const result=original && await correctConversation(await identityFor(peer),peer,original.id,correction[1]==="现在变了"?"changed":correction[1]==="记错人了"?"wrong":"avoid",correction[2].trim().slice(0,240),receivedAt,"qq:"+id);
+            if(result) {
+              await stmt("UPDATE messages SET handled_at=?,reviewed=1,withheld=? WHERE id=?",receivedAt,correction[1]==="现在变了" && result!== "ambiguous"?0:1,"qq:"+id).run();
+              await stmt("INSERT INTO messages(id,peer,made,side,body,reply_to,batch_id) VALUES(?,?,?,'out',?,?,?) ON CONFLICT DO NOTHING","correct-"+id,peer,receivedAt,
+                result==="ambiguous"?"这条消息里记下了几件事。再引用一次，用「记错人了 记忆原话」指出要改的那一件吧。":"好的，我改好了。","qq:"+id,"correct-"+id).run();
+              return "handled";
+            }
+          }
+          return "received";
+        });
+        if (result && env.WHALE_SELF_HOSTED !== "1") {
+          if(result==="handled") background(deliverQQ());
+          else background(import("../life/tick").then(({tick})=>tick()).then(()=>deliverQQ()));
         }
-        if (added.changes && env.WHALE_SELF_HOSTED !== "1")
-          waitUntil(import("../life/tick").then(({tick})=>tick()).then(()=>deliverQQ()));
       }
     }
   }

@@ -7,6 +7,41 @@ import { diagnostics, memoryLatencies } from "../../../../lib/telemetry";
 import { hasQQ } from "../../../../lib/qq/credentials";
 import { json } from "../../../../lib/security";
 
+// The working desk only needs service timestamps and counts. Keep the full
+// private diagnostics (state, memories and traces) out of its initial request.
+export async function serviceStatus() {
+  const [records, counts, qq] = await Promise.all([
+    all<{ id: string; value: string }>(
+      "SELECT id,value FROM channel_state WHERE id IN ('health/mirror','health/backup','clock-health','qq-ready')",
+    ),
+    one<{ friends: number; unconfirmed: number }>(`SELECT
+      (SELECT count(*) FROM channel_state WHERE id LIKE 'friend/qq-%') AS friends,
+      (SELECT count(*) FROM deliveries WHERE state='unknown') AS unconfirmed`),
+    hasQQ().catch(() => null),
+  ]);
+  const values = new Map(records.map(row => [row.id, row.value]));
+  function service(key: string) {
+    const raw = values.get(key);
+    if (!raw) return null;
+    try {
+      const record = JSON.parse(raw);
+      if (!Number.isFinite(record.time)) return null;
+      return {
+        time: Number(record.time),
+        failed: record.status === "error",
+        position: Number.isSafeInteger(record.position) ? Number(record.position) : undefined,
+        revision: Number.isSafeInteger(record.revision) ? Number(record.revision) : undefined,
+      };
+    } catch { return null; }
+  }
+  return {
+    mirror: service("health/mirror"), backup: service("health/backup"), clock: service("clock-health"),
+    qq, ready: Number(values.get("qq-ready")) || null,
+    friends: counts?.friends ?? 0, unconfirmed: counts?.unconfirmed ?? 0,
+  };
+}
+export type ServiceStatus = Awaited<ReturnType<typeof serviceStatus>>;
+
 export async function adminSnapshot() {
   const { state, revision } = await house();
   return json({

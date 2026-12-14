@@ -1,5 +1,6 @@
 import { numbers } from "../config/numbers.ts";
 import { routes } from "../config/routes.ts";
+import { historyPage, historyPageSize } from "../content/archive";
 import { all, one, stmt } from "../db/connection";
 import { memory, type Memory } from "../db/memories";
 
@@ -28,13 +29,31 @@ export async function attachReading(work: string, activity: string, scope:string
     stmt("UPDATE works SET updated=?,next=COALESCE(?,next) WHERE id=?",now,typeof next==="string"?short(next,240):null,work),
   ]};
 }
-export async function workList(scope:string, limit=8, offset=0) {
-  const rows=await all<Work>("SELECT * FROM works WHERE scope=? AND state<>'hidden' ORDER BY state='active' DESC,updated DESC,id LIMIT ? OFFSET ?",scope,limit,offset);
-  return Promise.all(rows.map(async row=>({
-    id:row.id,title:row.title,kind:row.kind,state:row.state,made:row.made,updated:row.updated,next:row.next,
-    ...(row.kind==="drawing"?{drawingState:(await one<{state:string}>("SELECT state FROM art_jobs WHERE work=? AND scope=? ORDER BY made DESC,ordinal DESC LIMIT 1",row.id,scope))?.state}:{}),
-    steps:await all<WorkStep & {position:number}>(`SELECT position,id,made,substr(body,1,280) AS body,evidence,art,url,level FROM ${visibleWorkSteps} WHERE work=? ORDER BY made DESC,position DESC LIMIT 8`,row.id),
-  })));
+export async function workList(scope:string, limit=8, offset=0, {includeLastDone=false}={}) {
+  // The public shelf keeps the latest finished work even when all its other slots
+  // are occupied. Fetch the job state and visible steps in the same round trip.
+  const rows=await all<Omit<Work,"scope"> & {job:string|null;steps:string}>(`
+    WITH recent AS (
+      SELECT * FROM works WHERE scope=? AND state<>'hidden'
+      ORDER BY state='active' DESC,updated DESC,id LIMIT ? OFFSET ?
+    ), finished AS (
+      SELECT * FROM works WHERE ? AND scope=? AND state='done' ORDER BY updated DESC,id LIMIT 1
+    ), shelf AS (
+      SELECT *,false AS extra FROM recent UNION ALL
+      SELECT *,true FROM finished f WHERE NOT EXISTS(SELECT 1 FROM recent r WHERE r.id=f.id)
+    )
+    SELECT w.id,w.title,w.kind,w.state,w.made,w.updated,w.next,
+      CASE WHEN w.kind='drawing' THEN (SELECT state FROM art_jobs WHERE work=w.id AND scope=w.scope
+        ORDER BY made DESC,ordinal DESC LIMIT 1) END AS job,
+      (SELECT coalesce(jsonb_agg(s ORDER BY made DESC,position DESC),'[]'::jsonb) FROM (
+        SELECT position,id,made,substr(body,1,280) AS body,evidence,art,url,level
+        FROM ${visibleWorkSteps} steps WHERE work=w.id ORDER BY made DESC,position DESC LIMIT 8
+      ) s) AS steps
+    FROM shelf w ORDER BY extra,w.state='active' DESC,w.updated DESC,w.id`,scope,limit,offset,includeLastDone,scope);
+  return rows.map(({job,steps,...row})=>({
+    ...row,...(row.kind==="drawing"?{drawingState:job??undefined}:{}),
+    steps:JSON.parse(steps) as (WorkStep & {position:number})[],
+  }));
 }
 export async function workHistory(scope:string,id:string,before=Number.MAX_SAFE_INTEGER,limit=32) {
   return all<WorkStep & {position:number}>(`SELECT s.* FROM ${visibleWorkSteps} s JOIN works w ON w.id=s.work
@@ -215,8 +234,13 @@ export async function prepareWorkEdit(scope:string, raw:any, now:number, newEvid
     }
     state=raw.action==="finish"?"done":"active";
   }
-  if(state==="shelved") writes.push(stmt("UPDATE art_jobs SET state='paused',lease=NULL WHERE work=? AND scope=? AND state IN ('pending','running')",work.id,scope));
-  if(raw.action==="resume") writes.push(stmt("UPDATE art_jobs SET state='pending',due=? WHERE work=? AND scope=? AND state='paused'",now,work.id,scope));
+  if(state==="shelved" || raw.action==="resume") {
+    const pause=state==="shelved";
+    writes.push(stmt(`WITH changed AS (UPDATE art_jobs SET ${pause?"state='paused',lease=NULL":"state='pending',due=?"}
+      WHERE work=? AND scope=? AND ${pause?"state IN ('pending','running')":"state='paused'"} RETURNING id)
+      UPDATE activities SET detail=detail WHERE id IN (SELECT id FROM changed) AND visibility<>'hidden'`,
+      ...(pause ? [] : [now]), work.id, scope));
+  }
   writes.push(stmt("UPDATE works SET updated=?,state=?,next=? WHERE id=? AND scope=? AND state<>'hidden'",now,state,
     raw.action==="finish"?"":typeof raw.next==="string"?next:work.next,work.id,scope));
   const change=raw.action==="finish"?"已完成":raw.action==="advance"?"已记下新进展":raw.action==="shelve"?"已搁置":"已恢复进行";
@@ -229,22 +253,34 @@ export async function editWork(scope:string, raw:unknown, now:number, newEvidenc
 
 export async function publicRoom() {
   const [works, dream, plans]=await Promise.all([
-    Promise.all([workList("public",8),one<Work>("SELECT * FROM works WHERE scope='public' AND state='done' ORDER BY updated DESC LIMIT 1")]).then(async ([works,done])=>{
-      if(done && !works.some(w=>w.id===done.id)) works.push({...done,steps:await workHistory("public",done.id).then(s=>s.slice(0,8))});
-      return works;
-    }),
+    workList("public",8,0,{includeLastDone:true}),
     one<{body:string;made:number}>("SELECT body,made FROM available_memories WHERE scope='public' AND kind='shared_dream' ORDER BY made DESC LIMIT 1"),
     all<{body:string;category:string;made:number;reason:string|null}>("SELECT body,category,made,(details::jsonb#>>'{reason}') AS reason FROM available_memories WHERE scope='public' AND kind='day_plan' AND topic=? ORDER BY made LIMIT 5",
       new Date(Date.now()+numbers.defaults.shanghaiOffsetMs).toISOString().slice(0,10)),
   ]);
-  return {works,dream,plans};
+  return {works:works.map(w=>({...w,steps:historyPage(w.steps).steps})),dream,plans};
 }
+// Earlier posts cite memory IDs. Current posts cite public activities instead.
+// Only follow a drawing back to an activity when its details are still public.
+export const publicPostWork = `EXISTS (
+  SELECT 1 FROM ${visibleWorkSteps} s JOIN works w ON w.id=s.work
+  CROSS JOIN LATERAL jsonb_array_elements_text(p.evidence) e
+  WHERE w.id=? AND w.scope='public' AND (
+    s.evidence=e.value OR s.url='/activity/'||e.value OR
+    (s.art IS NOT NULL AND EXISTS (
+      SELECT 1 FROM art_jobs j JOIN activities a ON a.id=j.id
+      JOIN resident r ON r.id='whale'
+      WHERE j.id=e.value AND j.art=s.art AND j.work=s.work
+        AND j.state='done' AND j.scope='public' AND j.peer IS NULL
+        AND a.visibility='detail' AND a.detail#>>'{detail,kind}'='draw'
+        AND coalesce(r.state->>'sharing','detail')='detail'))))`;
+
 export async function artProcess(scope:string,id:string) {
   const work=await one<{id:string;title:string}>(`SELECT w.id,w.title FROM ${visibleWorkSteps} s JOIN works w ON w.id=s.work
     JOIN visible_drawings d ON d.id=s.art WHERE s.art=? AND w.scope=? AND d.scope=?
     ORDER BY s.level IS NOT DISTINCT FROM 'reference',s.ordinal LIMIT 1`,id,scope,scope);
   if(!work) return null;
-  const steps=await workHistory(scope,work.id);
-  const posts=scope==="public"?await all<{day:string}>(`SELECT day FROM daily_posts p WHERE EXISTS(SELECT 1 FROM jsonb_array_elements_text(p.evidence::jsonb) e JOIN ${visibleWorkSteps} s ON s.evidence=e.value WHERE s.work=?) ORDER BY day DESC LIMIT 8`,work.id):[];
-  return {...work,steps,days:posts.map(p=>p.day)};
+  const steps=await workHistory(scope,work.id,undefined,historyPageSize+1);
+  const posts=scope==="public"?await all<{day:string}>(`SELECT day FROM daily_posts p WHERE ${publicPostWork} ORDER BY day DESC LIMIT 8`,work.id):[];
+  return {...work,...historyPage(steps),days:posts.map(p=>p.day)};
 }

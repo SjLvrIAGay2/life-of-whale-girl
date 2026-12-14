@@ -1,14 +1,17 @@
 import { apiErrors } from "../../../../../config/texts/errors.ts";
+import { numbers } from "../../../../../config/numbers";
 import { publicHome, publicPage } from "../../../../../lib/public-page";
-import { house } from "../../../../../db/resident";
+import { historyBefore, historyPage, historyPageSize } from "../../../../../content/archive";
+import { transaction } from "../../../../../db/connection";
+import { houseSnapshot } from "../../../../../db/resident";
 import { artProcess, workHistory } from "../../../../../lib/works";
 import { qqEvent } from "../../../../../lib/qq/webhook";
-import { json, operator, safeOrigin } from "../../../../../lib/security";
+import { json, limited, operator, safeOrigin } from "../../../../../lib/security";
 import { publicActivity } from "../../../../../lib/activities";
 import { editSite } from "../../../../../lib/studio";
 import { studioCatalog } from "../../../../../lib/studio/catalog";
 import { ZodError } from "zod";
-import { adminSnapshot } from "../admin";
+import { adminSnapshot, serviceStatus } from "../admin";
 import { qqBridge } from "../qq-bridge";
 import { clockRequest } from "../clock";
 import { operatorRequest } from "../operator";
@@ -26,21 +29,28 @@ export async function GET(req: Request, c: Ctx) {
   const { operation: op } = await c.params;
   if (op === "home") return json(await publicPage(new URL(req.url).searchParams));
   if(op==="activity") {
-    const item=await publicActivity((await house()).state,new URL(req.url).searchParams.get("id")??"");
+    const item=await houseSnapshot(({ state }) => publicActivity(state,new URL(req.url).searchParams.get("id")??""));
     return json(item??{error:apiErrors.missingActivity},item?200:404);
   }
   if(op==="studio") {
     if(!operator(req)) return json({error:apiErrors.ownerCredentials},401);
-    return json({catalog:await studioCatalog(),...((await editSite({op:"inspect"},Date.now(),publicHome)).result as object)});
+    return transaction(async () => {
+      const { result } = await editSite({ op: "inspect" },Date.now(),publicHome);
+      const draft = result as { site: import("../../../../../content/site").Site };
+      return json({ catalog: await studioCatalog(draft.site), ...draft });
+    }, true);
   }
   if(op==="work-history") {
     const u=new URL(req.url), scope="public";
     if(u.searchParams.has("private")) return json({error:apiErrors.unavailable},404);
-    if(u.searchParams.has("art")) return json(await artProcess(scope,u.searchParams.get("art")!));
-    const steps=await workHistory(scope,u.searchParams.get("id")??"",Number(u.searchParams.get("before"))||Number.MAX_SAFE_INTEGER,33);
-    return json({steps:steps.slice(0,32),more:steps.length>32});
+    if(u.searchParams.has("art")) return json(await transaction(() => artProcess(scope,u.searchParams.get("art")!),true));
+    const steps=await workHistory(scope,u.searchParams.get("id")??"",historyBefore(u.searchParams),historyPageSize+1);
+    return json(historyPage(steps));
   }
-  if (op === "admin" && operator(req)) return adminSnapshot();
+  if (op === "admin" && operator(req)) {
+    if (new URL(req.url).searchParams.get("view") === "status") return json(await serviceStatus());
+    return adminSnapshot();
+  }
   return json({ error: apiErrors.unavailable }, op === "admin" ? 401 : 404);
 }
 export async function POST(req: Request, c: Ctx) {
@@ -53,5 +63,10 @@ export async function POST(req: Request, c: Ctx) {
     return await operatorRequest(op, req);
   } catch (ex) {
     return json({ error: cleanError(ex) }, op === "clock" ? 503 : 400);
+  } finally {
+    // The scheduler and early rejections may return without reading a POST body.
+    // Drain small bodies so the next request can reuse the Worker connection.
+    if (req.body && !req.bodyUsed && !req.body.locked)
+      await limited(req.body, numbers.defaults.requestMaxBytes).catch(() => {});
   }
 }
